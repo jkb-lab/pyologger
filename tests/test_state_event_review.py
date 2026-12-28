@@ -209,7 +209,10 @@ def test_review_non_context_config_update_preserves_context_and_other_run_keys()
             "mian_mile_sleep_transfer_rf",
             algo_cfg,
         )
-        updated_algo = review_payload["updated_config"]["segmentation_runs"]["mian_mile_sleep_transfer_rf"]["algorithmic_segments"]
+        # written in the nested layout (algorithmic.segments); the legacy algorithmic_segments key is read, then dropped
+        updated_run = review_payload["updated_config"]["segmentation_runs"]["mian_mile_sleep_transfer_rf"]
+        assert "algorithmic_segments" not in updated_run
+        updated_algo = updated_run["algorithmic"]["segments"]
         assert updated_algo["thresholds"]["min_duration_s"] == 333.0
         assert updated_algo["context_filters"] == ["foo"]
         assert updated_algo["covariates"]["intrinsic"]["foo"]["enabled"] is True
@@ -239,12 +242,13 @@ def test_save_non_context_config_update_creates_missing_algorithmic_segments_blo
         )
         runs_path = Path(save_result["config_path"])
         persisted = yaml.safe_load(runs_path.read_text())
-        algo_section = persisted["segmentation_runs"]["mian_mile_sleep_transfer_rf"]["algorithmic_segments"]
+        algo_section = persisted["segmentation_runs"]["mian_mile_sleep_transfer_rf"]["algorithmic"]["segments"]
         assert algo_section["thresholds"]["min_duration_s"] == 222.0
         assert "context_filters" not in algo_section
         assert save_result["run_name"] == "mian_mile_sleep_transfer_rf"
         original_main = yaml.safe_load(cfg_path.read_text())
-        assert "algorithmic_segments" not in original_main["segmentation_runs"]["mian_mile_sleep_transfer_rf"]
+        original_run = original_main["segmentation_runs"]["mian_mile_sleep_transfer_rf"]
+        assert "algorithmic_segments" not in original_run and "algorithmic" not in original_run
 
 
 def test_build_mask_period_rows_groups_consecutive_true_runs():

@@ -84,9 +84,9 @@ def test_write_dataset_state_summary_parquets(tmp_path):
     assert not daily_df.empty
     assert not rest_df.empty
     assert "sunrise_local_hour" in daily_df.columns
-    assert "drift" in daily_df.columns
-    assert "surface" in daily_df.columns
-    assert set(rest_df["state_subtype"].astype(str)) == {"drift", "surface"}
+    assert "drift_sleep" in daily_df.columns
+    assert "surface_sleep" in daily_df.columns
+    assert set(rest_df["state_subtype"].astype(str)) == {"drift_sleep", "surface_sleep"}
     assert "latitude" in rest_df.columns
     assert "longitude" in rest_df.columns
     assert "algorithmic_derivative_channels__depth_d1_ms" in rest_df.columns
@@ -94,3 +94,14 @@ def test_write_dataset_state_summary_parquets(tmp_path):
     loaded = summary_mod.load_dataset_state_summary_parquets(str(dataset_folder))
     assert len(loaded["daily_activity_summary"]) == len(daily_df)
     assert len(loaded["putative_rest_summary"]) == len(rest_df)
+
+
+def test_write_dataset_state_summary_parquets_without_rest_or_depth(tmp_path):
+    """A dataset whose deployments yield no rows writes empty summaries instead of crashing."""
+    deployment_folder = tmp_path / "example-dataset" / "2021-01-01_test-001" / "outputs"
+    deployment_folder.mkdir(parents=True)
+    with open(deployment_folder / "data.pkl", "wb") as handle:
+        pickle.dump(SimpleNamespace(deployment_info={"Time Zone": "UTC"}, signal_data={}, event_data=pd.DataFrame()), handle)
+    result = summary_mod.write_dataset_state_summary_parquets(str(tmp_path / "example-dataset"))
+    assert result["daily_activity_summary"].empty
+    assert result["putative_rest_summary"].empty
