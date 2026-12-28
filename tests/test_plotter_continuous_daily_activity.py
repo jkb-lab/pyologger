@@ -21,6 +21,7 @@ sys.modules.setdefault(
         FigureWidgetResampler=go.Figure,
         FigureResampler=lambda fig=None, **_: fig if fig is not None else go.Figure(),
         register_plotly_resampler=lambda **_: None,
+        MinMaxLTTB=lambda **_: None,
     ),
 )
 sys.modules[spec.name] = plotter
@@ -48,6 +49,7 @@ def _seg_df():
             "segment_rank": 1,
             "state_name": "putative_rest.surface_sleep",
             "keep_filtered": True,
+            "post_measured_keep": True,  # segmentation_pipeline always writes it; the plot filters on it
             "start_datetime": pd.Timestamp("2021-04-01T01:00:00Z"),
             "end_datetime": pd.Timestamp("2021-04-01T03:00:00Z"),
             "segment_midpoint_datetime": pd.Timestamp("2021-04-01T02:00:00Z"),
@@ -58,6 +60,7 @@ def _seg_df():
             "segment_rank": 2,
             "state_name": "putative_rest.benthic_sleep",
             "keep_filtered": True,
+            "post_measured_keep": True,  # segmentation_pipeline always writes it; the plot filters on it
             "start_datetime": pd.Timestamp("2021-04-01T10:00:00Z"),
             "end_datetime": pd.Timestamp("2021-04-01T12:00:00Z"),
             "segment_midpoint_datetime": pd.Timestamp("2021-04-01T11:00:00Z"),
@@ -68,6 +71,7 @@ def _seg_df():
             "segment_rank": 3,
             "state_name": "putative_rest.drift_sleep",
             "keep_filtered": True,
+            "post_measured_keep": True,  # segmentation_pipeline always writes it; the plot filters on it
             "start_datetime": pd.Timestamp("2021-04-02T14:00:00Z"),
             "end_datetime": pd.Timestamp("2021-04-02T16:00:00Z"),
             "segment_midpoint_datetime": pd.Timestamp("2021-04-02T15:00:00Z"),
@@ -146,6 +150,12 @@ def test_continuous_daily_activity_plot_surface_sleep_stays_separate_without_dri
         color_mapping_path=None,
         show_solar_context=False,
     )
-    trace_names = [trace.name for trace in payload["rest_trip_fig"].data]
-    assert "Surface sleep" in trace_names
-    assert "Underwater rest" in trace_names
+    # Kept rest segments are one trace coloured by drift rate; the marker shape carries the
+    # category (diamond surface sleep, square benthic, circle drift).
+    kept = next(trace for trace in payload["rest_trip_fig"].data if trace.name == "Final kept rest")
+    ranks = [int(r) for r, _ in kept.customdata]
+    symbol = dict(zip(ranks, kept.marker.symbol))
+    color = dict(zip(ranks, kept.marker.color))
+    assert symbol == {1: "diamond", 2: "square", 3: "circle"}
+    assert pd.isna(color[1])  # surface sleep has no drift rate
+    assert color[2] == -0.05 and color[3] == 0.12

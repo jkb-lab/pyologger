@@ -1,3 +1,4 @@
+import importlib.util
 import io
 import pathlib
 import sys
@@ -5,9 +6,16 @@ from types import SimpleNamespace
 
 import pandas as pd
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
 
-from pyologger.dash.integrated.model_3d import build_orientation_data_json
+# dash/ lives at the repo root (not inside the pyologger package) and its name clashes with
+# Plotly's dash package, so load the module from its file, as integrated_dash.py's fallback does.
+_spec = importlib.util.spec_from_file_location("model_3d", REPO_ROOT / "dash" / "integrated" / "model_3d.py")
+model_3d = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(model_3d)
+build_orientation_data_json = model_3d.build_orientation_data_json
 
 
 def _read_split_json(json_text):
