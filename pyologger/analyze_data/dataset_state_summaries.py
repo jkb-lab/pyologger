@@ -17,6 +17,10 @@ DEFAULT_REST_KEY_MAP = {
     "long_flat": "benthic_sleep",
     "drift_sleep": "drift_sleep",
     "long_drift": "drift_sleep",
+    # canonical rest labels in label_db.json / color_mappings.json
+    "rest.surface": "surface_sleep",
+    "rest.benthic": "benthic_sleep",
+    "rest.drift": "drift_sleep",
 }
 
 
@@ -377,8 +381,10 @@ def write_dataset_state_summary_parquets(
             )
         )
 
-    daily_df = pd.concat([df for df in daily_frames if isinstance(df, pd.DataFrame) and not df.empty], ignore_index=True) if daily_frames else pd.DataFrame()
-    rest_df = pd.concat([df for df in rest_frames if isinstance(df, pd.DataFrame) and not df.empty], ignore_index=True) if rest_frames else pd.DataFrame()
+    daily_frames = [df for df in daily_frames if isinstance(df, pd.DataFrame) and not df.empty]
+    rest_frames = [df for df in rest_frames if isinstance(df, pd.DataFrame) and not df.empty]
+    daily_df = pd.concat(daily_frames, ignore_index=True) if daily_frames else pd.DataFrame()
+    rest_df = pd.concat(rest_frames, ignore_index=True) if rest_frames else pd.DataFrame()
 
     daily_path = summary_path / "daily_activity_summary.parquet"
     rest_path = summary_path / "putative_rest_summary.parquet"

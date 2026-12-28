@@ -446,8 +446,10 @@ class DeploymentDataSource:
                             if total <= 0:
                                 df = pd.DataFrame(columns=["datetime"] + list(meta.channels))
                             else:
-                                step = max(1, total // max_points)
-                                sampled = da.isel({meta.sample_dim: slice(0, None, step)})
+                                # Evenly spaced samples that keep both ends and never exceed max_points
+                                # (same rule as _subsample_preserve_ends on the pickle path).
+                                idx = np.unique(np.linspace(0, total - 1, num=min(total, max_points), dtype=int))
+                                sampled = da.isel({meta.sample_dim: idx})
                                 dt = _normalize_datetimes(sampled.coords[meta.sample_dim].values, self.tz_name)
                                 values = np.asarray(sampled.values)
                                 if values.ndim == 1:
@@ -457,20 +459,6 @@ class DeploymentDataSource:
                                     channels = list(meta.channels) or [str(v) for v in range(values.shape[1])]
                                     df = pd.DataFrame(values, columns=channels)
                                     df.insert(0, "datetime", dt)
-
-                                # Preserve the exact last point when stride sampling skips it.
-                                if total > 1 and (total - 1) % step != 0:
-                                    tail = da.isel({meta.sample_dim: [total - 1]})
-                                    tail_dt = _normalize_datetimes(tail.coords[meta.sample_dim].values, self.tz_name)
-                                    tail_values = np.asarray(tail.values)
-                                    if tail_values.ndim == 1:
-                                        tail_col = meta.channels[0] if meta.channels else "location"
-                                        tail_df = pd.DataFrame({"datetime": tail_dt, tail_col: tail_values})
-                                    else:
-                                        tail_channels = list(meta.channels) or [str(v) for v in range(tail_values.shape[1])]
-                                        tail_df = pd.DataFrame(tail_values, columns=tail_channels)
-                                        tail_df.insert(0, "datetime", tail_dt)
-                                    df = pd.concat([df, tail_df], ignore_index=True)
 
                                 df = df.dropna(subset=["datetime"]).reset_index(drop=True)
             else:
