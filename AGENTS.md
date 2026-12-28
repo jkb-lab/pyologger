@@ -11,6 +11,7 @@ Tag-processing and segmentation pipeline for multi-logger biologging data: loads
 | Python package | `pyologger/` | All library code (see subdir layout below) |
 | Snakemake processing | `workflows/00–06_*.py`, `Snakefile` | Per-deployment processing steps |
 | Snakemake segmentation | `workflows/09–14_*.py` | Cross-dataset segmentation pipeline |
+| Snakemake video analysis (optional) | `video_analysis.smk`, `workflows/V1–V3_*.py` | Separate workflow: V1 pose → body axes + heading/pitch/roll; V2 merge with the tag; V3 multi-animal detection boxes + within-clip tracks; V4 identity from coloured marks (`snakemake -s video_analysis.smk -j1`) |
 | Streamlit UI | `streamlit/`, `streamlit/pages/` | Interactive data exploration pages |
 | Dash app | `dash/integrated/integrated_dash.py` | Integrated Dash app: interactive plot, time selector, 3D orientation, synchronized video (Immich/local), segmentation UI. Launch: `python dash/integrated/integrated_dash.py` (deployment optional). See `AI_DOCS.md`. |
 | Notebooks | `notebooks/` | Analysis, review, and upload workflows |
@@ -54,6 +55,17 @@ All stages run from `pyologger/` using `Snakefile`:
 | 05 | `workflows/05_heartbeat_detect.py` | Heart rate signal in `data.pkl` |
 | 06 | `workflows/06_export_data.py` | Export NetCDF for DiveDB upload |
 | 07 (optional) | `workflows/07_dead_reckoning.py` (lib: `process_data/dead_reckoning.py`, tagtools ports) | `outputs/dead_reckoning/{run}_track.csv/.png`, `_meta.json`: tagtools `htrack` from step-03-levelled A/M + external (GPS) speed, origin = first GPS fix. Driven by `dead_reckoning_runs` in config.yaml; `snakemake dead_reckoning_all`. |
+
+## Video steps (V*, optional)
+
+Separate Snakemake workflow `video_analysis.smk` (run from `pyologger/`: `snakemake -s video_analysis.smk -j1 [video_pose_all|video_detect_all]`), driven by `video_pose_runs` (V1/V2) and `video_detect_runs` (V3) in `config.yaml`. Media lives under `paths.local_private_media/<dataset>/<media folder>/` (conventions in `pyologger/utils/media_paths.py`): single-animal clips in `<deployment>_media/`, multi-animal clips in a group folder named by the group's first deployment date + species code.
+
+| Step | Script | Output |
+|------|--------|--------|
+| V1 | `workflows/V1_pose_vector.py` (lib: `pyologger/process_data/pose_vector.py`) | `03_annotated-video/{stem}_pose_overlay.mp4`, `_pose_vector.csv`, `_keypoints.csv`, `_pose_meta.json` from `02_processed-video/` clips. Humans: MediaPipe PoseLandmarker (model cached in `~/.cache/pyologger/models/`); animals: DeepLabCut SuperAnimal (not installed by default). |
+| V2 | `workflows/V2_video_tag_compare.py` (lib: `process_data/video_tag_sync.py`, `plot_data/video_tag_compare.py`) | Runs with a `tag` block only. `03_annotated-video/{stem}_tag_merged.csv`, `_prh_compare.png`, `_3d_compare.html` (video + two posed GLB models + synced PRH; `#t=6` seeks), `_tag_compare_meta.json`. Tag orientation from `corrected_acc/mag` (no Euler); fits time offset (median pitch error), heading offset (camera azimuth) and roll offset (tag in housing); pitch has no free parameter. |
+| V3 | `workflows/V3_detect_track.py` (lib: `process_data/video_detect_track.py`) | `03_annotated-video/{stem}_detections.csv` (box per animal per sampled frame + `track_id`, `datetime_local`), `_tracks.csv`, `_detect_meta.json`, `_detect_overlay.mp4`. Text-prompted zero-shot detector from Hugging Face (default Grounding DINO tiny, prompt e.g. `penguin`; weights cached in `~/.cache/huggingface`), group-box filter, IoU tracker (ByteTrack-style, no appearance model). Track IDs are clip-local and anonymous: V4 names them; behaviour classes are a later step. |
+| V4 | `workflows/V4_identity.py` (lib: `process_data/video_identity.py`) | Runs for `video_detect_runs` entries with `identity_constraints` (dataset-specific YAML in `03_annotated-video/`: organisms, mark colour prototypes in CIELAB, `max_animals`, thresholds). Finds coloured marks (e.g. Coban) on dark plumage per box, joins V3 tracks across camera jumps into chains (shared-shift consensus), names each box from nearby mark sightings on its chain (per-frame one-to-one assignment, so tracker ID swaps are corrected), and names the last bird by elimination. `{stem}_identity.csv` (`organism_id`, `name`, `id_source` mark/inferred), `_identity_chains.csv`, `_identity_marks.csv`, `_identity_meta.json`, `_identity_overlay.mp4`. |
 
 ## Segmentation pipeline stages (09–14)
 

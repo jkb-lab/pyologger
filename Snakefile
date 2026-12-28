@@ -499,6 +499,9 @@ rule make_phylogeny_render:
         "{params.python} workflows/21_make_phylogeny.py --config {ACTIVE_SEGMENTATION_CONFIG} --run-name {wildcards.run_name} render --output {params.summary_output} && mkdir -p $(dirname {output}) && touch {output}"
 
 
+# Video steps (V1 pose, V2 video-tag compare, V3 detect + track) live in video_analysis.smk.
+
+
 # Step 07 (optional): dead-reckoned track (tagtools htrack) from tag heading + GPS speed
 rule dead_reckoning_all:
     input:
