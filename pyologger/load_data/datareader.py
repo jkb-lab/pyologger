@@ -18,6 +18,8 @@ from pyologger.io_operations.base_exporter import BaseExporter
 from pyologger.io_operations.cats_importer import CATSImporter
 from pyologger.io_operations.ufi_importer import UFIImporter
 from pyologger.io_operations.wc_importer import WCImporter  # if you still have a WC-specific importer; if not, remove this import
+from pyologger.io_operations.wc_daily_diary_importer import WCDailyDiaryImporter
+from pyologger.io_operations.gpx_importer import GPXImporter
 from pyologger.io_operations.ll_importer import LLImporter
 from pyologger.io_operations.evolocus_importer import EvolocusImporter
 from pyologger.io_operations.manitty_importer import ManittyImporter
@@ -26,6 +28,7 @@ from pyologger.io_operations.dt_importer import DTImporter
 from pyologger.io_operations.pd_importer import PDImporter
 from pyologger.io_operations.star_oddi_importer import StarOddiImporter
 from pyologger.io_operations.vectronics_importer import VectronicsImporter
+from pyologger.io_operations.istat_importer import ISTATImporter
 
 
 class DataReader:
@@ -384,6 +387,9 @@ class DataReader:
             if manufacturer == "PD":
                 return PDImporter
 
+            if manufacturer == "Abbott":
+                return ISTATImporter
+
             has_dt_netcdf = any(
                 f.lower().endswith(".nc")
                 and any(token in os.path.basename(f).lower() for token in ("sens", "trk", "prof"))
@@ -395,22 +401,38 @@ class DataReader:
             if manufacturer == "Manitty":
                 return ManittyImporter
             if manufacturer == "Little Leonardo":
+                # LL velocity-meter tags ship one raw '.TXT' file per channel
+                # (Propeller, Depth, Acceleration-X/Y, Temperature). Other LL
+                # deployments (e.g. nese-stroke-logger_V1) ship pre-converted
+                # CSVs and keep using the generic CSVImporter.
+                has_txt = any(LLImporter.TXT_CHANNEL_RE.search(f) for f in files_for_logger)
+                if has_txt:
+                    return LLImporter
                 return CSVImporter
             if manufacturer == "Evolocus":
                 return EvolocusImporter
 
-            if any(f.lower().endswith((".csv", ".parquet", ".parq", ".pq")) for f in files_for_logger):
+            if manufacturer == "Wildlife Computers":
+                # Daily Diary 2 / Mk10 raw exports start with a ';'-prefixed
+                # metadata header; other WC montages (tdr-montage_V1,
+                # minipat_V1) ship a plain CSV header row and keep using the
+                # generic CSVImporter. Checked before the generic .csv
+                # fallback below, since these files are themselves .csv.
+                if self._looks_like_wc_daily_diary(files_for_logger):
+                    return WCDailyDiaryImporter
                 return CSVImporter
 
-            # e.g. "Wildlife Computers", "Star Oddi"
-            if manufacturer == "Wildlife Computers":
+            if manufacturer == "Garmin" and any(f.lower().endswith(".gpx") for f in files_for_logger):
+                return GPXImporter
+
+            if any(f.lower().endswith((".csv", ".parquet", ".parq", ".pq")) for f in files_for_logger):
                 return CSVImporter
 
             # final fallback
             return CSVImporter
 
         # 7. Process each logger once — CATS first so it claims primary signal slots;
-        # other loggers (Evolocus, etc.) will fall back to _2 names for any overlap.
+        # other loggers (Evolocus, etc.) will fall back to "2"-suffixed names for any overlap.
         _PRIORITY_MANUFACTURERS = {"CATS"}
         loggers_used = sorted(
             loggers_used,
@@ -458,6 +480,7 @@ class DataReader:
                         f"Montage '{self.montage_path}' for logger '{lid}' is missing parent_signal for: {unmapped[:10]}"
                     )
 
+            events_before = self._event_row_keys()
             try:
                 result = importer_instance.process_files(files_for_this_logger)
             except Exception as e:
@@ -469,6 +492,8 @@ class DataReader:
             if not result:
                 print(f"⚠ Importer for {lid} returned no data.")
                 continue
+
+            self._apply_logger_clock_correction(lid, result, events_before)
 
             # Two shapes are supported:
             #  A) multi-frequency dicts (Evolocus / Manitty)
@@ -552,6 +577,64 @@ class DataReader:
             self.exporter.save_to_netcdf(self, netcdf_filename)
             print(f"📊 Saved deployment data to NetCDF: {netcdf_filename}")
 
+    def _event_row_keys(self) -> set:
+        """(key, datetime) of every current event row; used to find rows an importer adds."""
+        ev = getattr(self, "event_data", None)
+        if ev is None or ev.empty:
+            return set()
+        return set(zip(ev["key"].astype(str), ev["datetime"].astype(str)))
+
+    def _apply_logger_clock_correction(self, logger_id: str, result, events_before: set) -> None:
+        """Shift one logger's timestamps onto the deployment's reference clock.
+
+        parameter_log settings.logger_clock_corrections[<logger_id>] =
+            {"offset_s": a, "drift_s_per_hour": b, "reference_time": "<ISO datetime>", "source": "..."}
+        means the logger reads (a + b * hours since reference_time) seconds AHEAD of the reference
+        clock, so corrected = t - (a + b * hours). Applied to every signal this logger produced and
+        to the importer's combined frames, and to event rows the importer added (events_before = rows
+        present before the import, e.g. so QC spans stay on the data they describe). Loggers without
+        an entry are untouched.
+        """
+        if self.param_manager is None:
+            return
+        corrections = self.param_manager.get_from_config(
+            ["logger_clock_corrections"], section="settings"
+        )["logger_clock_corrections"]
+        if not corrections or logger_id not in corrections:
+            return
+        c = corrections[logger_id]
+        offset_s, drift = float(c["offset_s"]), float(c["drift_s_per_hour"])
+        ref = pd.Timestamp(c["reference_time"])
+
+        def shifted(dt: pd.Series) -> pd.Series:
+            hours = (dt - ref.tz_convert(dt.dt.tz)).dt.total_seconds() / 3600.0
+            return dt - pd.to_timedelta(offset_s + drift * hours, unit="s")
+
+        frames = []
+        for sig, info in self.signal_info.items():
+            if info.get("logger_id") == logger_id and sig in self.signal_data:
+                frames.append(self.signal_data[sig])
+                info["clock_correction"] = dict(c)
+        combined = result[0].values() if isinstance(result[0], dict) else [result[0]]
+        frames += [df for df in combined if df is not None and all(df is not f for f in frames)]
+        for df in frames:
+            df["datetime"] = shifted(df["datetime"])
+        ev = getattr(self, "event_data", None)
+        n_events = 0
+        if ev is not None and not ev.empty:
+            new = np.array([(k, t) not in events_before
+                            for k, t in zip(ev["key"].astype(str), ev["datetime"].astype(str))], dtype=bool)
+            if new.any():
+                ev.loc[new, "datetime"] = shifted(ev.loc[new, "datetime"]).to_numpy()
+                n_events = int(new.sum())
+        for sig, info in self.signal_info.items():
+            if info.get("logger_id") == logger_id and sig in self.signal_data:
+                info["signal_start_datetime"] = self.signal_data[sig]["datetime"].iloc[0]
+                info["signal_end_datetime"] = self.signal_data[sig]["datetime"].iloc[-1]
+        print(f"⏱ {logger_id}: clock corrected by -({offset_s:+.3f} s {drift:+.4f} s/h) "
+              f"relative to {ref} on {len(frames)} frames and {n_events} import events "
+              f"({c.get('source', 'no source given')}).")
+
     def _collect_raw_files(self) -> list[str]:
         """
         Enumerate files in the data folder, including nested files inside directories
@@ -614,6 +697,22 @@ class DataReader:
                 rel_path = os.path.relpath(abs_path, self.data_folder)
                 collected.append(rel_path)
         return collected
+
+    def _looks_like_wc_daily_diary(self, files_for_logger: list) -> bool:
+        """Sniff for the ';'-prefixed metadata header used by WC Daily Diary 2 / Mk10
+        raw exports, rather than trusting Montage ID naming."""
+        for fname in files_for_logger:
+            if not fname.lower().endswith(".csv"):
+                continue
+            path = os.path.join(self.data_folder, fname)
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                    first_line = fh.readline()
+            except OSError:
+                continue
+            if first_line.lstrip().startswith(";"):
+                return True
+        return False
 
 
     def _validate_channel_metadata(self, channel_metadata, logger_id, context: str | None = None):

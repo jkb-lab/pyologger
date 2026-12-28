@@ -6,6 +6,10 @@ from math import floor
 import os
 import re
 from pyologger.utils.time_manager import process_datetime
+from pyologger.utils.event_manager import create_state_event
+from pyologger.io_operations.manitty_page_qc import (
+    interpolate_short_gaps, run_page_qc, stream_of, validate_config,
+)
 
 class ManittyImporter(BaseImporter):
     """Manitty processing for EDF files, tabular exports, or both."""
@@ -50,6 +54,15 @@ class ManittyImporter(BaseImporter):
         edf_path = os.path.join(self.data_reader.data_folder, edf_file)
         print(f"📥 Reading EDF: {edf_path}")
         edf = read_edf(edf_path)
+
+        # Bit-flip page QC on the raw digital values (opt-in per deployment, see manitty_page_qc).
+        qc_cfg = self.page_qc_setting()
+        qc_report = None
+        if qc_cfg is not None:
+            self._prefetch_edf_signals(edf.signals)
+            corrected, qc_report = run_page_qc({s.label: s.digital for s in edf.signals}, qc_cfg)
+            for s in edf.signals:
+                s._digital = corrected[s.label]
 
         if not isinstance(getattr(self, "montage", None), dict) or not self.montage:
             raise ValueError(
@@ -119,18 +132,34 @@ class ManittyImporter(BaseImporter):
         datetime_metadata = {}
         signal_groups = {}
         signal_info = {}
+        normalize_acc = self.acc_rest_normalization_enabled()
+        mag_axis_map = self.mag_axis_map_setting()
 
         for freq, df in grouped_dfs.items():
             print(f"\n📦 Processing frequency group: {freq} Hz")
 
             df, dt_meta = process_datetime(df, time_zone)
-            final_dfs[freq] = df
-            datetime_metadata[freq] = dt_meta
+            if qc_report is not None:
+                df = self._apply_page_qc(df, float(freq), qc_report, qc_cfg, channel_metadata_all)
 
             # Per-frequency metadata
             cols_in_df = set(df.columns) - {'datetime'}
             metadata_for_df = {col: channel_metadata_all[col] for col in cols_in_df if col in channel_metadata_all}
             channel_metadata[freq] = metadata_for_df
+
+            if normalize_acc and any(m['parent_signal'] == 'accelerometer' for m in metadata_for_df.values()):
+                df, rest_result = self.normalize_acceleration_at_rest(df, metadata_for_df, float(freq))
+                self.data_reader.param_manager.add_to_config(
+                    entries=rest_result, section="acc_rest_normalization_result"
+                )
+
+            if mag_axis_map is not None and any(
+                m['parent_signal'] == 'magnetometer' for m in metadata_for_df.values()
+            ):
+                df = self.remap_magnetometer_axes(df, metadata_for_df, mag_axis_map)
+
+            final_dfs[freq] = df
+            datetime_metadata[freq] = dt_meta
 
             g, i = self.group_data_by_signals(df, self.logger_id, metadata_for_df)
 
@@ -141,4 +170,72 @@ class ManittyImporter(BaseImporter):
             self.data_reader.logger_info[self.logger_id]['datetime_created_from'] = dt_meta.get('datetime_created_from', None)
             self.data_reader.logger_info[self.logger_id]['fs'] = list(final_dfs.keys())
 
+        if qc_report is not None:
+            self._record_page_qc(final_dfs, qc_report, channel_metadata_all)
+
         return final_dfs, channel_metadata, datetime_metadata, signal_groups, signal_info
+
+    # ── bit-flip page QC ──────────────────────────────────────────────────────
+
+    def page_qc_setting(self) -> dict | None:
+        """parameter_log settings.manitty_raw_page_qc (thresholds for manitty_page_qc), or None when not set.
+        Disabled explicitly with {"enabled": false}."""
+        param_manager = getattr(self.data_reader, "param_manager", None)
+        if param_manager is None:
+            return None
+        cfg = param_manager.get_from_config(["manitty_raw_page_qc"], section="settings").get("manitty_raw_page_qc")
+        if cfg is None or not cfg["enabled"]:
+            return None
+        validate_config(cfg)
+        return cfg
+
+    def _apply_page_qc(self, df, freq, qc_report, qc_cfg, channel_metadata_all):
+        """NaN every row on a corrupted page of its stream; interpolate short gaps where configured."""
+        interp = qc_cfg["interpolate_max_s"]
+        for col in [c for c in df.columns if c in channel_metadata_all]:   # signal columns, not time helpers
+            stream = stream_of(channel_metadata_all[col]["original_name"])
+            qc = qc_report[stream]
+            if len(df) != qc.n_rows:
+                raise ValueError(
+                    f"{self.logger_id}: {col} has {len(df)} rows at {freq:g} Hz but its {stream} stream has "
+                    f"{qc.n_rows}; page QC needs undecimated EDF rows (unset edf_target_frequencies)."
+                )
+            values = df[col].to_numpy(dtype=np.float64, copy=True)
+            values[qc.bad_rows] = np.nan
+            original = channel_metadata_all[col]["original_name"]
+            if original in qc.unresolved:
+                values[qc.unresolved[original]] = np.nan
+            parent = channel_metadata_all[col]["parent_signal"]
+            if parent in interp:
+                values = interpolate_short_gaps(values, int(round(float(interp[parent]) * freq)))
+            df[col] = values.astype(df[col].dtype if df[col].dtype.kind == "f" else np.float32)
+        return df
+
+    def _record_page_qc(self, final_dfs, qc_report, channel_metadata_all):
+        """QC_raw_corrupt_<stream> state events and a summary in parameter_log."""
+        summary = {}
+        for stream, qc in qc_report.items():
+            summary[stream] = dict(pages=qc.pages, bad_pages=qc.bad_pages, rows=qc.n_rows,
+                                   rows_masked=int(qc.bad_rows.sum()), bitfixed=qc.bitfixed,
+                                   samples_blanked={k: int(len(v)) for k, v in qc.unresolved.items()})
+            hit = next(((f, d) for f, d in final_dfs.items()
+                        if any(stream_of(channel_metadata_all[c]["original_name"]) == stream
+                               for c in d.columns if c in channel_metadata_all)), None)
+            runs = qc.runs()
+            print(f"🧹 {self.logger_id} {stream}: {qc.bad_pages}/{qc.pages} pages corrupted, "
+                  f"{summary[stream]['rows_masked']} rows blanked in {len(runs)} spans; bit-fixed {qc.bitfixed}")
+            if hit is None or not runs:
+                continue
+            fs, df = float(hit[0]), hit[1]
+            state = pd.DataFrame({
+                "datetime": df["datetime"].iloc[[a for a, _ in runs]].reset_index(drop=True),
+                "duration": [(b - a) / fs for a, b in runs],
+            })
+            self.data_reader.event_data = create_state_event(
+                state, key=f"QC_raw_corrupt_{stream}", start_time_column="datetime", duration_column="duration",
+                description=f"{self.logger_id} {stream} raw page corrupted (bit flips); data blanked",
+                existing_events=self.data_reader.event_data,
+            )
+        self.data_reader.param_manager.add_to_config(
+            entries={"logger_id": self.logger_id, "streams": summary}, section="manitty_raw_page_qc_result"
+        )

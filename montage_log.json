@@ -1041,6 +1041,99 @@
         "standardized_unit": "uV",
         "parent_signal": "ecg"
       }
+    },
+    "apfo-mn-primary-imu-montage_V1": {
+      "acc_x": {
+        "original_unit": "g",
+        "manufacturer_signal_name": "accelerometer",
+        "standardized_channel_id": "ax",
+        "standardized_unit": "g",
+        "parent_signal": "accelerometer"
+      },
+      "acc_y": {
+        "original_unit": "g",
+        "manufacturer_signal_name": "accelerometer",
+        "standardized_channel_id": "ay",
+        "standardized_unit": "g",
+        "parent_signal": "accelerometer"
+      },
+      "acc_z": {
+        "original_unit": "g",
+        "manufacturer_signal_name": "accelerometer",
+        "standardized_channel_id": "az",
+        "standardized_unit": "g",
+        "parent_signal": "accelerometer"
+      },
+      "gyro_x": {
+        "original_unit": "dps",
+        "manufacturer_signal_name": "gyroscope",
+        "standardized_channel_id": "gx",
+        "standardized_unit": "mrad/s",
+        "parent_signal": "gyroscope"
+      },
+      "gyro_y": {
+        "original_unit": "dps",
+        "manufacturer_signal_name": "gyroscope",
+        "standardized_channel_id": "gy",
+        "standardized_unit": "mrad/s",
+        "parent_signal": "gyroscope"
+      },
+      "gyro_z": {
+        "original_unit": "dps",
+        "manufacturer_signal_name": "gyroscope",
+        "standardized_channel_id": "gz",
+        "standardized_unit": "mrad/s",
+        "parent_signal": "gyroscope"
+      },
+      "mag_x": {
+        "original_unit": "microtesla",
+        "manufacturer_signal_name": "magnetometer",
+        "standardized_channel_id": "mx",
+        "standardized_unit": "\u00b5T",
+        "parent_signal": "magnetometer"
+      },
+      "mag_y": {
+        "original_unit": "microtesla",
+        "manufacturer_signal_name": "magnetometer",
+        "standardized_channel_id": "my",
+        "standardized_unit": "\u00b5T",
+        "parent_signal": "magnetometer"
+      },
+      "mag_z": {
+        "original_unit": "microtesla",
+        "manufacturer_signal_name": "magnetometer",
+        "standardized_channel_id": "mz",
+        "standardized_unit": "\u00b5T",
+        "parent_signal": "magnetometer"
+      },
+      "pressure": {
+        "original_unit": "bar",
+        "manufacturer_signal_name": "pressure",
+        "standardized_channel_id": "pressure",
+        "standardized_unit": "m",
+        "parent_signal": "pressure"
+      },
+      "tint": {
+        "original_unit": "degreeC",
+        "manufacturer_signal_name": "Tint",
+        "standardized_channel_id": "temp_int",
+        "standardized_unit": "deg C",
+        "parent_signal": "temperature_int"
+      },
+      "m1": {
+        "original_unit": "uV",
+        "manufacturer_signal_name": "M1",
+        "standardized_channel_id": "ecg",
+        "standardized_unit": "\u00b5V",
+        "parent_signal": "ecg"
+      },
+      "temperature": {
+        "original_unit": "degreeC",
+        "manufacturer_signal_name": "temperature",
+        "standardized_channel_id": "temp_int_extra1",
+        "standardized_unit": "deg C",
+        "parent_signal": "temperature_int"
+      }
     }
   },
   "Star Oddi": {
@@ -1286,6 +1379,36 @@
         "standardized_channel_id": "events",
         "standardized_unit": "str",
         "parent_signal": "label"
+      }
+    },
+    "daily-diary-mk10_V1": {
+      "date": {
+        "original_unit": "unix",
+        "manufacturer_signal_name": "Date",
+        "standardized_channel_id": "datetime_utc",
+        "standardized_unit": "yyyy-mm-dd hh:mm:ss.000",
+        "parent_signal": "clock"
+      },
+      "depth": {
+        "original_unit": "m",
+        "manufacturer_signal_name": "Depth",
+        "standardized_channel_id": "depth",
+        "standardized_unit": "m",
+        "parent_signal": "depth"
+      },
+      "velocity": {
+        "original_unit": "m/s",
+        "manufacturer_signal_name": "Velocity",
+        "standardized_channel_id": "velocity",
+        "standardized_unit": "m/s",
+        "parent_signal": "velocity"
+      },
+      "drywetstatus": {
+        "original_unit": "str",
+        "manufacturer_signal_name": "DryWetStatus",
+        "standardized_channel_id": "dry_wet_status",
+        "standardized_unit": "binary",
+        "parent_signal": "wet_dry"
       }
     }
   },
@@ -2586,6 +2709,214 @@
         "standardized_channel_id": "depth2",
         "standardized_unit": "m",
         "parent_signal": "depth2"
+      }
+    },
+    "ll-velocity-tag_V1": {
+      "acceleration-x": {
+        "original_unit": "count",
+        "manufacturer_signal_name": "Acceleration-X",
+        "standardized_channel_id": "ax",
+        "standardized_unit": "count",
+        "parent_signal": "accelerometer"
+      },
+      "acceleration-y": {
+        "original_unit": "count",
+        "manufacturer_signal_name": "Acceleration-Y",
+        "standardized_channel_id": "ay",
+        "standardized_unit": "count",
+        "parent_signal": "accelerometer"
+      },
+      "depth": {
+        "original_unit": "m",
+        "manufacturer_signal_name": "Depth",
+        "standardized_channel_id": "depth",
+        "standardized_unit": "m",
+        "parent_signal": "depth"
+      },
+      "propeller": {
+        "original_unit": "count",
+        "manufacturer_signal_name": "Propeller",
+        "standardized_channel_id": "propeller",
+        "standardized_unit": "count",
+        "parent_signal": "propeller"
+      },
+      "temperature": {
+        "original_unit": "degreec",
+        "manufacturer_signal_name": "Temperature",
+        "standardized_channel_id": "temp_ext",
+        "standardized_unit": "deg c",
+        "parent_signal": "temperature_ext"
+      }
+    }
+  },
+  "Garmin": {
+    "gd01-strava-gpx-montage_V1": {
+      "lat": {
+        "original_unit": "decimal-degrees",
+        "manufacturer_signal_name": "trkpt@lat",
+        "standardized_channel_id": "latitude",
+        "standardized_unit": "degrees",
+        "parent_signal": "location"
+      },
+      "lon": {
+        "original_unit": "decimal-degrees",
+        "manufacturer_signal_name": "trkpt@lon",
+        "standardized_channel_id": "longitude",
+        "standardized_unit": "degrees",
+        "parent_signal": "location"
+      },
+      "time": {
+        "original_unit": "yyyy-mm-dd hh:mm:ss.000",
+        "manufacturer_signal_name": "time (ISO 8601, UTC)",
+        "standardized_channel_id": "datetime_utc",
+        "standardized_unit": "yyyy-mm-dd hh:mm:ss.000",
+        "parent_signal": "clock"
+      },
+      "ele": {
+        "original_unit": "m",
+        "manufacturer_signal_name": "ele",
+        "standardized_channel_id": "elevation",
+        "standardized_unit": "m",
+        "parent_signal": "location"
+      },
+      "hr": {
+        "original_unit": "bpm",
+        "manufacturer_signal_name": "gpxtpx:hr",
+        "standardized_channel_id": "heart_rate",
+        "standardized_unit": "bpm",
+        "parent_signal": "heart_rate"
+      }
+    },
+    "gp01-gpx-montage_V1": {
+      "lat": {
+        "original_unit": "decimal-degrees",
+        "manufacturer_signal_name": "lat",
+        "standardized_channel_id": "latitude",
+        "standardized_unit": "degrees",
+        "parent_signal": "location"
+      },
+      "lon": {
+        "original_unit": "decimal-degrees",
+        "manufacturer_signal_name": "lon",
+        "standardized_channel_id": "longitude",
+        "standardized_unit": "degrees",
+        "parent_signal": "location"
+      },
+      "time": {
+        "original_unit": "yyyy-mm-dd hh:mm:ss.000",
+        "manufacturer_signal_name": "time (ISO 8601, UTC)",
+        "standardized_channel_id": "datetime_utc",
+        "standardized_unit": "yyyy-mm-dd hh:mm:ss.000",
+        "parent_signal": "clock"
+      },
+      "ele": {
+        "original_unit": "m",
+        "manufacturer_signal_name": "ele",
+        "standardized_channel_id": "elevation",
+        "standardized_unit": "m",
+        "parent_signal": "location"
+      }
+    }
+  },
+  "Abbott": {
+    "istat-cg4-cg8_V1": {
+      "ph": {
+        "original_unit": "pH",
+        "manufacturer_signal_name": "pH",
+        "standardized_channel_id": "ph",
+        "standardized_unit": "pH",
+        "parent_signal": "blood_gas"
+      },
+      "pco2": {
+        "original_unit": "mmHg",
+        "manufacturer_signal_name": "pCO2",
+        "standardized_channel_id": "pco2",
+        "standardized_unit": "mmHg",
+        "parent_signal": "blood_gas"
+      },
+      "po2": {
+        "original_unit": "mmHg",
+        "manufacturer_signal_name": "pO2",
+        "standardized_channel_id": "po2",
+        "standardized_unit": "mmHg",
+        "parent_signal": "blood_gas"
+      },
+      "so2": {
+        "original_unit": "%",
+        "manufacturer_signal_name": "sO2",
+        "standardized_channel_id": "so2",
+        "standardized_unit": "%",
+        "parent_signal": "blood_gas"
+      },
+      "tco2": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "TCO2",
+        "standardized_channel_id": "tco2",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_gas"
+      },
+      "hco3": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "HCO3",
+        "standardized_channel_id": "hco3",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_gas"
+      },
+      "beecf": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "BEecf",
+        "standardized_channel_id": "beecf",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_gas"
+      },
+      "lac": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "Lac",
+        "standardized_channel_id": "lac",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_lactate"
+      },
+      "na": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "Na",
+        "standardized_channel_id": "na",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_electrolytes"
+      },
+      "k": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "K",
+        "standardized_channel_id": "k",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_electrolytes"
+      },
+      "ica": {
+        "original_unit": "mmol/L",
+        "manufacturer_signal_name": "iCa",
+        "standardized_channel_id": "ica",
+        "standardized_unit": "mmol/L",
+        "parent_signal": "blood_electrolytes"
+      },
+      "glu": {
+        "original_unit": "mg/dL",
+        "manufacturer_signal_name": "Glu",
+        "standardized_channel_id": "glu",
+        "standardized_unit": "mg/dL",
+        "parent_signal": "blood_glucose"
+      },
+      "hct": {
+        "original_unit": "%",
+        "manufacturer_signal_name": "Hct",
+        "standardized_channel_id": "hct",
+        "standardized_unit": "%",
+        "parent_signal": "blood_hematology"
+      },
+      "hb": {
+        "original_unit": "g/dL",
+        "manufacturer_signal_name": "Hb",
+        "standardized_channel_id": "hb",
+        "standardized_unit": "g/dL",
+        "parent_signal": "blood_hematology"
       }
     }
   }

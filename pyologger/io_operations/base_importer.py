@@ -45,11 +45,11 @@ class BaseImporter:
     # which suffixed them unconditionally for a derived logger -- so a deployment
     # whose only source for depth/location/prh was derived lost the canonical name
     # entirely. Collisions are resolved by the caller, which falls back to
-    # "<signal>_2" only when the canonical name is genuinely taken.
+    # "<signal>2" only when the canonical name is genuinely taken.
     #
     # Retained as documentation of which signals pyologger recomputes, and because
     # is_derived_logger() is part of the importer API.
-    DERIVED_SIGNAL_SUFFIX = "_2"
+    DERIVED_SIGNAL_SUFFIX = "2"
     RECOMPUTED_SIGNALS = {
         "stroke_rate",
         "heart_rate",
@@ -71,11 +71,11 @@ class BaseImporter:
         Returns the canonical name. Suffixing is NOT applied here: this used to
         rename every RECOMPUTED_SIGNALS entry from a derived logger unconditionally,
         so a deployment whose only source for `depth`/`location`/`prh` was a derived
-        logger ended up with `depth_2` etc. and no canonical name at all — even
+        logger ended up with `depth2` etc. and no canonical name at all — even
         though nothing else had claimed it.
 
         The caller already resolves genuine collisions by falling back to
-        `<name>_2` when the canonical name is taken, which is the only case the
+        `<name>2` when the canonical name is taken, which is the only case the
         suffix was ever meant to cover.
         """
         return signal_name
@@ -662,6 +662,149 @@ class BaseImporter:
                 print(f"🔁 Standardized acceleration to {achieved} for column(s): {cols}")
         return updated
 
+    # At-rest accelerometer normalization (opt-in per deployment via parameter_log.json
+    # `settings.acc_rest_normalization: true`). For loggers whose accelerometer output is
+    # uncalibrated or normalized to an unknown full scale, the static magnitude while the
+    # tag sits still must equal 1 g. Still periods are searched for at the start of the
+    # record (tag configured and resting before attachment), not while on the animal.
+    REST_SEARCH_MINUTES = 5.0
+    REST_WINDOW_SEC = 2.0
+    REST_MAX_REL_STD = 0.005  # per-axis rolling std, relative to the median |a| in the search span
+    REST_MIN_SEGMENT_SEC = 5.0  # brief pauses while the tag is handled are not rest
+
+    def acc_rest_normalization_enabled(self) -> bool:
+        param_manager = getattr(self.data_reader, "param_manager", None)
+        if param_manager is None:
+            return False
+        value = param_manager.get_from_config(
+            ["acc_rest_normalization"], section="settings"
+        ).get("acc_rest_normalization")
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise ValueError(f"settings.acc_rest_normalization must be true/false, got {value!r}")
+        return value
+
+    MAG_AXES = ("x", "y", "z")
+
+    def mag_axis_map_setting(self) -> dict[str, str] | None:
+        """parameter_log settings.mag_axis_map, e.g. {"x": "+y", "y": "+x", "z": "-z"}: the magnetometer's axes
+        expressed in the accelerometer frame (a magnetometer die mounted rotated in the logger, as in
+        MPU-9250-type IMUs). None when not set. Must be a proper rotation (no mirror)."""
+        param_manager = getattr(self.data_reader, "param_manager", None)
+        if param_manager is None:
+            return None
+        value = param_manager.get_from_config(["mag_axis_map"], section="settings").get("mag_axis_map")
+        if value is None:
+            return None
+        if not isinstance(value, dict) or sorted(value) != list(self.MAG_AXES):
+            raise ValueError(f"settings.mag_axis_map must map x, y, z, got {value!r}")
+        specs = [value[a] for a in self.MAG_AXES]
+        if any(len(v) != 2 or v[0] not in "+-" or v[1] not in self.MAG_AXES for v in specs) or \
+                sorted(v[1] for v in specs) != list(self.MAG_AXES):
+            raise ValueError(f"settings.mag_axis_map values must be '+x'/'-y'/... using each axis once, got {value!r}")
+        m = np.zeros((3, 3))
+        for i, v in enumerate(specs):
+            m[i, self.MAG_AXES.index(v[1])] = 1.0 if v[0] == "+" else -1.0
+        if not np.isclose(np.linalg.det(m), 1.0):
+            raise ValueError(f"settings.mag_axis_map {value!r} is a mirror, not a rotation")
+        return value
+
+    def remap_magnetometer_axes(self, df: pd.DataFrame, channel_metadata: dict,
+                                axis_map: dict[str, str]) -> pd.DataFrame:
+        """Rewrite the magnetometer columns so new axis k = sign * old axis (see mag_axis_map_setting)."""
+        mag_cols = {
+            col[-1]: col for col, meta in channel_metadata.items()
+            if meta.get("parent_signal") == "magnetometer" and col in df.columns
+        }
+        if sorted(mag_cols) != list(self.MAG_AXES):
+            raise ValueError(f"Magnetometer axis remap needs channels ending in x/y/z, found {sorted(mag_cols.values())}")
+        updated = df.copy()
+        for axis, spec in axis_map.items():
+            updated[mag_cols[axis]] = (1.0 if spec[0] == "+" else -1.0) * df[mag_cols[spec[1]]].to_numpy(dtype=float)
+        for col in mag_cols.values():
+            channel_metadata[col]["axis_remap"] = dict(axis_map)
+        return updated
+
+    def normalize_acceleration_at_rest(
+        self, df: pd.DataFrame, channel_metadata: dict, sampling_rate: float
+    ) -> tuple[pd.DataFrame, dict]:
+        """Scale accelerometer channels so |a| during the initial still period is 1 g.
+
+        The target is 1 g expressed in the channels' declared original unit (1.0 for g,
+        9.80665 for m/s^2), so the later unit standardization still applies unchanged.
+        Zero-variance stretches (logger padding) are never counted as rest. Raises if no
+        still period is found in the first REST_SEARCH_MINUTES of real data.
+        """
+        acc_cols = [
+            col for col, meta in channel_metadata.items()
+            if meta.get("parent_signal") == "accelerometer" and col in df.columns
+        ]
+        if len(acc_cols) != 3:
+            raise ValueError(f"At-rest normalization needs 3 accelerometer channels, found {acc_cols}")
+
+        units = {channel_metadata[col]["unit"] for col in acc_cols}
+        if len(units) != 1:
+            raise ValueError(f"Accelerometer channels have mixed units {units}; cannot normalize at rest")
+        (unit,) = units
+        if self._is_g_unit(unit):
+            target = 1.0
+        elif self._is_ms2_unit(unit):
+            target = self.STANDARD_GRAVITY_MS2
+        else:
+            raise ValueError(f"Unsupported accelerometer unit {unit!r} for at-rest normalization")
+
+        values = df[acc_cols].to_numpy(dtype=float)
+        magnitude = np.linalg.norm(values, axis=1)
+        window = max(int(round(self.REST_WINDOW_SEC * sampling_rate)), 2)
+        rolling_std = (
+            pd.DataFrame(values).rolling(window, center=True, min_periods=window).std().to_numpy()
+        )
+        live = np.all(rolling_std > 0, axis=1)
+        if not live.any():
+            raise ValueError("Accelerometer has no non-constant samples; cannot normalize at rest")
+
+        datetimes = pd.to_datetime(df["datetime"])
+        first_live = datetimes[live].iloc[0]
+        in_search = live & (datetimes <= first_live + pd.Timedelta(minutes=self.REST_SEARCH_MINUTES)).to_numpy()
+        max_std = self.REST_MAX_REL_STD * float(np.median(magnitude[in_search]))
+        candidate = in_search & np.all(rolling_std < max_std, axis=1)
+        edges = np.flatnonzero(np.diff(np.r_[0, candidate.astype(int), 0]))
+        min_len = int(round(self.REST_MIN_SEGMENT_SEC * sampling_rate))
+        still = np.zeros_like(candidate)
+        for start, end in zip(edges[::2], edges[1::2]):
+            if end - start >= min_len:
+                still[start:end] = True
+        if not still.any():
+            raise ValueError(
+                f"No still period (per-axis std < {max_std:.4g} {unit} over {self.REST_WINDOW_SEC}s, "
+                f"lasting >= {self.REST_MIN_SEGMENT_SEC}s) in the first {self.REST_SEARCH_MINUTES} min "
+                f"after {first_live}"
+            )
+
+        measured = float(np.median(magnitude[still]))
+        scale = target / measured
+        updated = df.copy()
+        updated[acc_cols] = values * scale
+
+        still_times = datetimes[still]
+        result = {
+            "unit": unit,
+            "target_magnitude": target,
+            "measured_rest_magnitude": round(measured, 6),
+            "scale_factor": round(scale, 6),
+            "still_samples": int(still.sum()),
+            "still_first": str(still_times.iloc[0]),
+            "still_last": str(still_times.iloc[-1]),
+        }
+        for col in acc_cols:
+            channel_metadata[col]["rest_normalization"] = result
+        print(
+            f"🔁 Normalized accelerometer at rest: |a|={measured:.4f} {unit} over {result['still_samples']} "
+            f"still samples ({result['still_first']} – {result['still_last']}) → scale x{scale:.4f}"
+        )
+        return updated, result
+
     def group_data_by_signals(self, df, logger_id, channel_metadata):
         """Groups data columns to signals and downsamples based on expected frequencies."""
         signal_groups = {}
@@ -701,18 +844,28 @@ class BaseImporter:
             if signal_name == 'extra':
                 continue  # Skip 'extra' signal type
 
-            # Derived loggers store recomputed signals under a "_2" name so pyologger's
-            # own version can claim the canonical one later in the pipeline.
+            # Derived loggers store recomputed signals under a "2"-suffixed name so
+            # pyologger's own version can claim the canonical one later in the
+            # pipeline. Suffix format matches the montage-declared "alternate sensor
+            # within a montage" convention (e.g. Manitty's hand-named
+            # accelerometer2/gyroscope2, UFI's o2_pressure2) rather than gluing on an
+            # underscore, so a signal name doesn't tell you by its punctuation alone
+            # whether the "2" came from montage_log.json or from this collision
+            # fallback. If more than two loggers produce the same signal type (e.g.
+            # three identical velocity-meter tags in one deployment, each with their
+            # own depth channel), keep incrementing (2, 3, 4, ...) rather than
+            # dropping the extra loggers' data. signal_info[<name>]['logger_id']
+            # records which logger a given suffixed signal came from.
             stored_signal_name = self.resolve_signal_name(signal_name)
 
             if stored_signal_name in self.data_reader.signal_data:
-                alt_name = f"{stored_signal_name}_2"
-                if alt_name not in self.data_reader.signal_data:
-                    print(f"Sensor '{stored_signal_name}' already claimed; storing this logger's version as '{alt_name}'.")
-                    stored_signal_name = alt_name
-                else:
-                    print(f"Sensor '{stored_signal_name}' (and '{alt_name}') already processed. Skipping.")
-                    continue
+                suffix = 2
+                alt_name = f"{stored_signal_name}{suffix}"
+                while alt_name in self.data_reader.signal_data:
+                    suffix += 1
+                    alt_name = f"{stored_signal_name}{suffix}"
+                print(f"Sensor '{stored_signal_name}' already claimed; storing this logger's version as '{alt_name}'.")
+                stored_signal_name = alt_name
 
 
             print("16c")
