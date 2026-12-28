@@ -3,6 +3,14 @@ import os
 
 import streamlit as st
 
+# Use the repo-local pyologger, not a stale installed copy in the venv (as the workflows do).
+# Inserted after `import streamlit` because the repo's own streamlit/ folder is a package too.
+import os as _os
+import sys as _sys
+_PROJECT_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+if _PROJECT_ROOT not in _sys.path:
+    _sys.path.insert(0, _PROJECT_ROOT)
+
 from pyologger.utils.folder_manager import load_configuration
 
 
