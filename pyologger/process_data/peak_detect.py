@@ -53,6 +53,37 @@ def bandpass_filter(signal, lowcut, highcut, fs, order=2):
     b, a = butter(order, [low, high], btype='band')
     return filtfilt(b, a, signal)
 
+def highpass_filter_chunked(y, fs: float, cutoff_hz: float, order: int = 2, chunk_s: float = 600.0,
+                            pad_s: float = 10.0) -> np.ndarray:
+    """Zero-phase Butterworth high-pass of a long record, in overlapping chunks (float32 out).
+
+    Each chunk is filtered with ``pad_s`` of context on both sides, which is then discarded, so the result
+    matches a whole-record sosfiltfilt away from the record ends while keeping memory bounded. NaN samples
+    (e.g. blanked raw pages) are bridged by linear interpolation for filtering and stay NaN in the output.
+    """
+    from scipy.signal import sosfiltfilt
+    sos = butter(order, cutoff_hz / (0.5 * fs), btype="highpass", output="sos")
+    y = np.asarray(y)
+    n = len(y)
+    out = np.empty(n, np.float32)
+    step, pad = max(int(chunk_s * fs), 1), int(pad_s * fs)
+    for a in range(0, n, step):
+        b = min(a + step, n)
+        lo, hi = max(a - pad, 0), min(b + pad, n)
+        seg = y[lo:hi].astype(np.float64)
+        bad = ~np.isfinite(seg)
+        if bad.all():
+            out[a:b] = np.nan
+            continue
+        if bad.any():
+            idx = np.arange(len(seg))
+            seg[bad] = np.interp(idx[bad], idx[~bad], seg[~bad])
+        f = sosfiltfilt(sos, seg) if len(seg) > 3 * (2 * order + 1) else seg - seg.mean()
+        f[bad] = np.nan
+        out[a:b] = f[a - lo:a - lo + (b - a)]
+    return out
+
+
 # Spike Removal Function
 def remove_spikes(signal, threshold=400):
     median = np.median(signal)
@@ -114,6 +145,78 @@ def sliding_window_normalization(signal, window_size, noise=1e-10):
 
     return (sig - mu) / np.maximum(sigma, std_floor)
 
+# Step-05 detection defaults: a config value of None falls back to these (workflows/05_heartbeat_detect.py,
+# dash/hr_review). The filter keys feed filter_stages(); the rest drive detection and HR cleanup.
+DETECTION_DEFAULTS = {
+    "BROAD_LOW_CUTOFF": 1.0,
+    "BROAD_HIGH_CUTOFF": 35.0,
+    "NARROW_LOW_CUTOFF": 5.0,
+    "NARROW_HIGH_CUTOFF": 20.0,
+    "FILTER_ORDER": 2,
+    "SPIKE_THRESHOLD": 400,
+    "SMOOTH_SEC_MULTIPLIER": 0.36,
+    "WINDOW_SIZE_MULTIPLIER": 6.35,
+    "NORMALIZATION_NOISE": 1e-10,
+    "PEAK_HEIGHT": -0.4,
+    "PEAK_DISTANCE_SEC": 0.16,
+    "SEARCH_RADIUS_SEC": 0.2,
+    "MIN_PEAK_HEIGHT": 70,
+    "MAX_PEAK_HEIGHT": 12000,
+    "enable_bandpass": True,
+    "enable_spike_removal": True,
+    "enable_absolute": True,
+    "enable_smoothing": True,
+    "enable_normalization": True,
+    "enable_refinement": True,
+    "DETECTION_DERIVATIVE_CHANNELS": ["normalized"],
+    "HR_JUMP_FRAC": 0.8,
+    "MIN_RR_SEC": 0.25,
+    "MAX_HR_BPM": 240,
+    "MIN_HR_BPM": 0.1,
+    "ANTI_DOUBLE_GAP_FACTOR": 0.75,
+    "HR_CONFLICT_RR_FACTOR": 0.75,
+    "PICK_LAST_IN_CONFLICT_PAIR": True,
+    "ANTI_DOUBLE_ROLLING_WINDOW_SEC": 10.0,
+    # None -> legacy PICK_LAST_IN_CONFLICT_PAIR behaviour; "regularity" -> hr_cleanup.
+    "HR_CONFLICT_RESOLUTION": None,
+    # Shape check in slow stretches (hr_cleanup.shape_rejections): None = off.
+    "SHAPE_CHECK_MIN_RR_SEC": None,
+    "SHAPE_MIN_CORR": 0.3,
+}
+
+
+def filter_stages(signal, sampling_rate, *, broad_lowcut, broad_highcut, narrow_lowcut, narrow_highcut,
+                  filter_order, spike_threshold, smooth_sec_multiplier, window_size_multiplier,
+                  normalization_noise, enable_bandpass, enable_spike_removal, enable_absolute,
+                  enable_smoothing, enable_normalization) -> dict:
+    """The detector's filter chain: narrow bandpass -> spike removal -> |x| -> Bartlett smoothing ->
+    sliding-window normalization.
+
+    Returns the effective signal after each stage under 'narrow_bandpass', 'spikeless', 'smoothed'
+    and 'normalized' (a disabled stage passes its input through), 'broad_bandpass' when bandpass is
+    enabled, and 'enabled': the stage names that actually ran (what peak_detect saves as intermediates).
+    """
+    out = {"enabled": []}
+    x = signal
+    if enable_bandpass:
+        out["broad_bandpass"] = bandpass_filter(signal, lowcut=broad_lowcut, highcut=broad_highcut, fs=sampling_rate, order=filter_order)
+        x = bandpass_filter(signal, lowcut=narrow_lowcut, highcut=narrow_highcut, fs=sampling_rate, order=filter_order)
+        out["enabled"] += ["broad_bandpass", "narrow_bandpass"]
+    out["narrow_bandpass"] = x
+    if enable_spike_removal:
+        x = remove_spikes(x, threshold=spike_threshold)
+        out["enabled"].append("spikeless")
+    out["spikeless"] = x
+    if enable_smoothing:
+        x = smooth_signal(np.abs(x) if enable_absolute else x, smooth_sec=smooth_sec_multiplier, fs=sampling_rate)
+        out["enabled"].append("smoothed")
+    out["smoothed"] = x
+    if enable_normalization:
+        x = sliding_window_normalization(x, int(window_size_multiplier * sampling_rate), noise=normalization_noise)
+        out["enabled"].append("normalized")
+    out["normalized"] = x
+    return out
+
 # Peak Refinement with WFDB
 def refine_peaks_with_wfdb(cleaned_signal, rpeaks, fs, search_radius=0.5, sample_rate=1000, peak_dir="compare"):
     return processing.correct_peaks(cleaned_signal, rpeaks, smooth_window_size = int(0.5 * fs), search_radius=int(search_radius * sample_rate), peak_dir=peak_dir)
@@ -125,7 +228,96 @@ def absolute_maxima_search(refined_peaks, original_signal, QRS_width, sample_rat
 
 
 # Combined Peak Detection Function
-def peak_detect(signal, sampling_rate, datetime_series=None,
+GAP_EDGE_PAD_SEC = 1.0   # filter-edge transient blanked at both ends of every data segment next to a gap
+
+
+def peak_detect(signal, sampling_rate, datetime_series=None, **kwargs):
+    """Detect peaks; NaN gaps (e.g. blanked raw pages) are handled without losing the rest of the window.
+
+    With gaps, detection runs separately on each contiguous stretch of real data (no bridging, so no
+    artificial flat segments reach the filters or the sliding normalization), and the per-segment
+    results are stitched back onto the full window. Stretches shorter than the normalization window
+    are treated as gap. Peaks and traces within GAP_EDGE_PAD_SEC of a gap are blanked (filter
+    transients). results['gap_mask'] marks every blanked sample (all False without gaps).
+    """
+    values = np.asarray(signal, dtype=np.float64)
+    nan = np.isnan(values)
+    if not nan.any():
+        results = _peak_detect_core(signal, sampling_rate, datetime_series=datetime_series, **kwargs)
+        results["gap_mask"] = nan
+        return results
+    n = len(values)
+    pad = int(round(GAP_EDGE_PAD_SEC * sampling_rate))
+    min_len = max(int(round(kwargs.get("window_size_multiplier", WINDOW_SIZE_MULTIPLIER) * sampling_rate)), 2 * pad + 1)
+    d = np.diff(np.r_[0, (~nan).astype(np.int8), 0])
+    segments = [(a, b) for a, b in zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)) if b - a >= min_len]
+    sig = pd.Series(values) if not isinstance(signal, pd.Series) else signal.reset_index(drop=True)
+    dts = None if datetime_series is None else pd.Series(datetime_series).reset_index(drop=True)
+    if not segments:
+        # Whole window blanked (e.g. a run of corrupted raw pages): same result layout, no peaks, all traces NaN.
+        results = _peak_detect_core(pd.Series(np.zeros(n)), sampling_rate, datetime_series=dts, **kwargs)
+        for key, val in list(results.items()):
+            if isinstance(val, np.ndarray) and val.ndim == 1 and len(val) == n and val.dtype.kind == "f":
+                results[key] = np.full(n, np.nan)
+        for key in ("peak_df", "filtered_peak_df"):
+            results[key] = results[key].iloc[0:0].reset_index(drop=True)
+        for key in ("detected_peaks", "refined_peaks", "unique_refined_indices"):
+            if key in results:
+                results[key] = np.zeros(0, dtype=int)
+        results["height_original"] = np.zeros(0)
+        results["height_normalized"] = np.zeros(0)
+        results["detected_peaks_by_source"] = {k: np.zeros(0, dtype=int) for k in results["detected_peaks_by_source"]}
+        results["gap_mask"] = np.ones(n, bool)
+        return results
+    gap = np.ones(n, bool)
+    merged: dict = {}
+    per_sample: dict = {}
+    for a, b in segments:
+        part = _peak_detect_core(sig.iloc[a:b].reset_index(drop=True), sampling_rate,
+                                 datetime_series=None if dts is None else dts.iloc[a:b].reset_index(drop=True),
+                                 **kwargs)
+        lo, hi = (a + pad if a > 0 else a), (b - pad if b < n else b)
+        gap[lo:hi] = False
+        for key, val in part.items():
+            if isinstance(val, np.ndarray) and val.ndim == 1 and len(val) == b - a and val.dtype.kind == "f":
+                per_sample.setdefault(key, np.full(n, np.nan))[a:b] = val
+            elif key in ("peak_df", "filtered_peak_df"):
+                df = val.copy()
+                df["refined_index"] = df["refined_index"].astype(int) + a
+                merged.setdefault(key, []).append(df)
+            elif key in ("detected_peaks", "refined_peaks", "unique_refined_indices"):
+                merged.setdefault(key, []).append(np.asarray(val, dtype=int) + a)
+            elif key in ("height_original", "height_normalized"):
+                merged.setdefault(key, []).append(np.asarray(val))
+            elif key == "detected_peaks_by_source":
+                for src, arr in val.items():
+                    merged.setdefault(key, {}).setdefault(src, []).append(np.asarray(arr, dtype=int) + a)
+            else:
+                merged.setdefault(key, val)
+    results = dict(merged)
+    for key in ("peak_df", "filtered_peak_df"):
+        df = pd.concat(merged[key], ignore_index=True)
+        results[key] = df[~gap[df["refined_index"].to_numpy()]].reset_index(drop=True)
+    for key in ("detected_peaks", "refined_peaks"):
+        if key in merged:
+            arr = np.concatenate(merged[key])
+            results[key] = arr[~gap[arr]]
+    uri = np.concatenate(merged["unique_refined_indices"])
+    keep = ~gap[uri]
+    results["unique_refined_indices"] = uri[keep]
+    for key in ("height_original", "height_normalized"):
+        results[key] = np.concatenate(merged[key])[keep]
+    results["detected_peaks_by_source"] = {
+        src: np.concatenate(parts)[~gap[np.concatenate(parts)]] for src, parts in merged["detected_peaks_by_source"].items()
+    }
+    for key, arr in per_sample.items():
+        arr[gap] = np.nan
+        results[key] = arr
+    results["gap_mask"] = gap
+    return results
+
+
+def _peak_detect_core(signal, sampling_rate, datetime_series=None,
                 broad_lowcut=BROAD_LOW_CUTOFF, broad_highcut=BROAD_HIGH_CUTOFF,
                 narrow_lowcut=NARROW_LOW_CUTOFF, narrow_highcut=NARROW_HIGH_CUTOFF, 
                 filter_order=FILTER_ORDER, spike_threshold=SPIKE_THRESHOLD, 
@@ -137,41 +329,21 @@ def peak_detect(signal, sampling_rate, datetime_series=None,
                 enable_normalization=True, enable_refinement=True, detection_sources=None,
                 detector_method="legacy", xqrs_conf=None, xqrs_learn=True, xqrs_verbose=False):
     
-    results = {}
-
-    # Bandpass filter
-    if enable_bandpass:
-        broad_bandpassed_signal = bandpass_filter(signal, lowcut=broad_lowcut, highcut=broad_highcut, fs=sampling_rate, order=filter_order)
-        results['broad_bandpass'] = broad_bandpassed_signal
-        narrow_bandpassed_signal = bandpass_filter(signal, lowcut=narrow_lowcut, highcut=narrow_highcut, fs=sampling_rate, order=filter_order)
-        results['narrow_bandpass'] = narrow_bandpassed_signal
-    else:
-        narrow_bandpassed_signal = signal
-
-    # Spike removal
-    if enable_spike_removal:
-        spike_removed_signal = remove_spikes(narrow_bandpassed_signal, threshold=spike_threshold)
-        results['spikeless'] = spike_removed_signal
-    else:
-        spike_removed_signal = narrow_bandpassed_signal
-
-    # Smoothing
-    if enable_smoothing:
-        if enable_absolute:
-            signal_to_smooth = np.abs(spike_removed_signal)
-        else:
-            signal_to_smooth = spike_removed_signal
-        smoothed_signal = smooth_signal(signal_to_smooth, smooth_sec= smooth_sec_multiplier, fs=sampling_rate)
-        results['smoothed'] = smoothed_signal
-    else:
-        smoothed_signal = spike_removed_signal
-
-    # Normalization
-    if enable_normalization:
-        normalized_signal = sliding_window_normalization(smoothed_signal, int(window_size_multiplier * sampling_rate), noise=normalization_noise)
-        results['normalized'] = normalized_signal
-    else:
-        normalized_signal = smoothed_signal
+    stages = filter_stages(
+        signal, sampling_rate,
+        broad_lowcut=broad_lowcut, broad_highcut=broad_highcut,
+        narrow_lowcut=narrow_lowcut, narrow_highcut=narrow_highcut, filter_order=filter_order,
+        spike_threshold=spike_threshold, smooth_sec_multiplier=smooth_sec_multiplier,
+        window_size_multiplier=window_size_multiplier, normalization_noise=normalization_noise,
+        enable_bandpass=enable_bandpass, enable_spike_removal=enable_spike_removal,
+        enable_absolute=enable_absolute, enable_smoothing=enable_smoothing,
+        enable_normalization=enable_normalization,
+    )
+    results = {k: stages[k] for k in stages["enabled"]}
+    narrow_bandpassed_signal = stages["narrow_bandpass"]
+    spike_removed_signal = stages["spikeless"]
+    smoothed_signal = stages["smoothed"]
+    normalized_signal = stages["normalized"]
 
     # Peak Detection
     method = str(detector_method or "legacy").strip().lower()
@@ -344,6 +516,25 @@ def upsert_rate_signal(data_pkl, rate_df, rate_key, parent_signal, transformatio
         "derived_from_signals": [parent_signal],
         "transformation_log": transformation_log,
     }
+    # A same-named signal imported from a logger (e.g. Garmin GPX heart_rate) is data,
+    # not an earlier derivation: move it to "<rate_key>2" (the import-collision
+    # convention) rather than overwrite it. A previously derived signal is replaced.
+    existing_info = data_pkl.signal_info.get(rate_key)
+    if existing_info is not None and existing_info.get("logger_id"):
+        preserved_key = f"{rate_key}2"
+        if preserved_key in data_pkl.signal_data:
+            raise ValueError(
+                f"Cannot preserve imported '{rate_key}' from logger {existing_info['logger_id']}: "
+                f"'{preserved_key}' already exists"
+            )
+        data_pkl.signal_data[preserved_key] = data_pkl.signal_data.pop(rate_key)
+        data_pkl.signal_info[preserved_key] = data_pkl.signal_info.pop(rate_key)
+        data_pkl.signal_info[preserved_key]["channels"] = [preserved_key]
+        data_pkl.signal_info[preserved_key]["metadata"] = {
+            preserved_key: next(iter(data_pkl.signal_info[preserved_key]["metadata"].values()))
+        }
+        data_pkl.signal_data[preserved_key] = data_pkl.signal_data[preserved_key].rename(columns={rate_key: preserved_key})
+        print(f"Preserved imported '{rate_key}' (logger {existing_info['logger_id']}) as '{preserved_key}'.")
     data_pkl.signal_data[rate_key] = rate_df
     data_pkl.signal_info[rate_key] = signal_info
 
@@ -412,6 +603,20 @@ def process_rate(
     # Fill the remaining segment with the last rate value (if applicable)
     if len(accepted_peaks) > 0 and len(rate_values) > 0:
         rate_data[accepted_peaks["refined_index"].iloc[-1] :] = rate_values[-1]
+
+    # Blanked raw data (NaN gaps): no rate inside a gap, and none for an interval that spans one.
+    gap = np.asarray(results["gap_mask"], dtype=bool)
+    if gap.any():
+        idx = accepted_peaks["refined_index"].to_numpy(dtype=int)
+        gap_cum = np.r_[0, np.cumsum(gap)]
+        for i in range(len(idx) - 1):
+            if gap_cum[idx[i + 1]] - gap_cum[idx[i]] > 0:
+                rate_data[idx[i]:idx[i + 1]] = np.nan
+        if len(idx):
+            after = np.flatnonzero(gap[idx[-1]:])
+            if len(after):
+                rate_data[idx[-1] + after[0]:] = np.nan
+        rate_data[gap] = np.nan
 
     print(f"Rate values are: {len(rate_values)} values long and accepted peaks are: {len(accepted_peaks)}")
     # Use datetime from signal_subset_df or accepted peaks df

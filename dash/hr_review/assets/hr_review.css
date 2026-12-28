@@ -1,0 +1,124 @@
+/* Heartbeat review: dark-blue palette shared with dash/peak_detect_app (assets_review/review.css), mini-dash and integrated. */
+:root {
+  color-scheme: dark;
+  --bg: #021524;
+  --panel: #0e2131;
+  --text: #d1e5fa;
+  --text-2: #b8d4ee;
+  --muted: #8eb0cb;
+  --border: rgba(140, 180, 210, 0.18);
+  --input-bg: #182c3d;
+  --hover: #243747;
+  --accent: #3d86bd;
+  --primary: #95ccfe;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+.app { display: flex; min-height: 100vh; }
+.main { flex: 1; min-width: 0; padding: 10px; box-sizing: border-box; }
+.sidebar {
+  width: 300px; flex: 0 0 300px; box-sizing: border-box; height: 100vh; overflow-y: auto;
+  padding: 10px; border-left: 1px solid var(--border);
+}
+
+.topbar { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.title { font-weight: 700; font-size: 16px; margin-right: 10px; }
+.subtitle { color: var(--muted); font-size: 13px; }
+.status { flex: 1; color: var(--text-2); font-size: 13px; min-height: 18px; }
+.actions { display: flex; gap: 6px; }
+
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px; margin-bottom: 10px;
+}
+.card-title { font-weight: 700; margin-bottom: 6px; }
+.big { font-size: 20px; font-weight: 600; margin-bottom: 6px; color: var(--primary); }
+.small { font-size: 12px; line-height: 1.5; }
+.hint { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
+.field-label { font-size: 12px; color: var(--text-2); margin-top: 8px; }
+.row { display: flex; gap: 6px; margin-bottom: 6px; }
+.row > * { flex: 1; }
+
+.btn {
+  background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
+  padding: 6px 10px; font-size: 12px; cursor: pointer;
+}
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.wide { width: 100%; margin-bottom: 6px; }
+
+.checks label, .radios label { display: block; font-size: 12px; color: var(--text-2); }
+.radios label { display: inline-block; margin-right: 10px; }
+.checks input, .radios input { margin-right: 6px; }
+
+.legend-row { font-size: 12px; line-height: 1.6; }
+
+.dd { width: 210px; font-size: 12px; color: #021524; }
+.dd-wide { width: 330px; }
+.status-col { flex: 1; min-width: 0; }
+.status-col .status { flex: none; }
+.Select-control, .Select-menu-outer { background: var(--input-bg) !important; border-color: var(--border) !important; }
+.Select-value-label, .Select-placeholder, .Select-input > input { color: var(--text) !important; }
+.VirtualizedSelectOption { background: var(--panel); color: var(--text); }
+.VirtualizedSelectFocusedOption { background: var(--hover); }
+
+/* hover hint next to the cursor: what a click / J K L M does to the ringed beat */
+.graph-wrap { position: relative; }
+.hover-hint {
+  display: none; position: absolute; pointer-events: none; z-index: 20;
+  background: rgba(14, 33, 49, 0.94); border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 8px; font-size: 12px; line-height: 1.45; color: var(--text); white-space: nowrap;
+}
+.hover-hint b { color: var(--primary); }
+
+.change-log {
+  max-height: 220px; overflow: auto; margin: 0 0 8px; padding: 6px; border-radius: 6px;
+  background: var(--input-bg); color: var(--text-2); font-size: 11px; line-height: 1.45; white-space: pre;
+}
+
+/* hover time cursor across ECG, broad BP, detection and HR rows */
+.hover-line {
+  display: none; position: absolute; width: 0; pointer-events: none; z-index: 15;
+  border-left: 1px solid rgba(209, 229, 250, 0.55);
+}
+
+/* keyboard focus badge in the top bar */
+.keys-state { font-size: 11px; color: var(--muted); white-space: nowrap; padding: 2px 6px; border-radius: 4px; }
+.keys-state.typing { color: #021524; background: #FFD000; }
+
+/* hold A: confirm brush */
+.graph-wrap.a-mode { cursor: crosshair; }
+.graph-wrap.a-mode .nsewdrag { cursor: crosshair !important; }
+.a-brush {
+  display: none; position: absolute; pointer-events: none; z-index: 18; box-sizing: border-box;
+  border: 2px solid #4caf50; border-radius: 50%; background: rgba(76, 175, 80, 0.12);
+}
+
+/* streamlined sidebar */
+.counts { margin-top: 8px; }
+.hint.top { margin: 0 0 6px; }
+table.keys { width: 100%; border-collapse: collapse; font-size: 11.5px; color: var(--text-2); }
+table.keys td { padding: 2px 4px 2px 0; vertical-align: top; }
+table.keys td:first-child { white-space: nowrap; width: 1%; }
+kbd {
+  font-family: inherit; font-size: 10.5px; padding: 0 5px; border-radius: 4px; color: var(--text);
+  background: var(--input-bg); border: 1px solid var(--border);
+}
+.legend { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+details.card > summary.summary { cursor: pointer; list-style: none; margin-bottom: 0; }
+details.card[open] > summary.summary { margin-bottom: 6px; }
+details.card > summary.summary::before { content: "▸ "; color: var(--muted); }
+details.card[open] > summary.summary::before { content: "▾ "; }
+.model-info { margin: 8px 0 6px; }
+
+/* pending ECG-unusable span start (U … U) */
+.gap-start {
+  display: none; position: absolute; width: 0; pointer-events: none; z-index: 16;
+  border-left: 2px dashed #ff5252;
+}

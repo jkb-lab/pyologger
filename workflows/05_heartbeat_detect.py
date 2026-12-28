@@ -18,6 +18,15 @@ from pyologger.plot_data.plotter import *
 from pyologger.io_operations.base_exporter import *
 from pyologger.utils.data_manager import *
 from pyologger.process_data.peak_detect import *
+from pyologger.process_data.peak_detect import DETECTION_DEFAULTS
+from pyologger.process_data.hr_cleanup import (
+    cleanup_heartbeat_peaks,
+    detector_spike_mask,
+    slow_rr_spans,
+    qc_state_rows,
+    reject_run_spans,
+    resolve_conflict_mode,
+)
 from pyologger.utils.event_manager import create_state_event
 from pyologger.utils.workflow_netcdf import (
     latest_processing_netcdf_path,
@@ -144,7 +153,8 @@ if not skip_step:
                 "enable_absolute", "enable_smoothing", "enable_normalization", "enable_refinement",
                 "HR_JUMP_FRAC", "MIN_RR_SEC", "MAX_HR_BPM", "MIN_HR_BPM",
                 "ANTI_DOUBLE_GAP_FACTOR", "HR_CONFLICT_RR_FACTOR", "PICK_LAST_IN_CONFLICT_PAIR",
-                "ANTI_DOUBLE_ROLLING_WINDOW_SEC", "DETECTION_DERIVATIVE_CHANNELS"
+                "ANTI_DOUBLE_ROLLING_WINDOW_SEC", "DETECTION_DERIVATIVE_CHANNELS",
+                "HR_CONFLICT_RESOLUTION", "SHAPE_CHECK_MIN_RR_SEC", "SHAPE_MIN_CORR",
             ],
             section="hr_peak_detection_settings" if detection_mode == "heart_rate" else "stroke_peak_detection_settings"
         )
@@ -167,37 +177,7 @@ if not skip_step:
 
         overwrite = False  # If needed, change to true and rewrite settings here
 
-        default_params = {
-            "BROAD_LOW_CUTOFF": 1.0,
-            "BROAD_HIGH_CUTOFF": 35.0,
-            "NARROW_LOW_CUTOFF": 5.0,
-            "NARROW_HIGH_CUTOFF": 20.0,
-            "FILTER_ORDER": 2,
-            "SPIKE_THRESHOLD": 400,
-            "SMOOTH_SEC_MULTIPLIER": 0.36,
-            "WINDOW_SIZE_MULTIPLIER": 6.35,
-            "NORMALIZATION_NOISE": 1e-10,
-            "PEAK_HEIGHT": -0.4,
-            "PEAK_DISTANCE_SEC": 0.16,
-            "SEARCH_RADIUS_SEC": 0.2,
-            "MIN_PEAK_HEIGHT": 70,
-            "MAX_PEAK_HEIGHT": 12000,
-            "enable_bandpass": True,
-            "enable_spike_removal": True,
-            "enable_absolute": True,
-            "enable_smoothing": True,
-            "enable_normalization": True,
-            "enable_refinement": True,
-            "DETECTION_DERIVATIVE_CHANNELS": ["normalized"],
-            "HR_JUMP_FRAC": 0.8,
-            "MIN_RR_SEC": 0.25,
-            "MAX_HR_BPM": 240,
-            "MIN_HR_BPM": 0.1,
-            "ANTI_DOUBLE_GAP_FACTOR": 0.75,
-            "HR_CONFLICT_RR_FACTOR": 0.75,
-            "PICK_LAST_IN_CONFLICT_PAIR": True,
-            "ANTI_DOUBLE_ROLLING_WINDOW_SEC": 10.0,
-        }
+        default_params = dict(DETECTION_DEFAULTS)  # shared with dash/hr_review (process_data/peak_detect.py)
 
         if overwrite:
             base_params = default_params.copy()
@@ -276,6 +256,11 @@ if not skip_step:
         all_peak_rows = []
         all_signal_subset_dfs = []
         all_smoothed_parts = []
+        all_gap_parts = []   # peak_detect gap_mask per chunk (blanked raw pages + filter-edge margin)
+        # Intermediate traces process_rate saves (hr_<key>); merged across chunks so the
+        # derived signals span the whole recording, not just the last chunk.
+        intermediate_keys = ("broad_bandpass", "narrow_bandpass", "spike_removed_signal", "spikeless", "normalized")
+        all_intermediate_parts = {key: [] for key in intermediate_keys}
         _chunk_sample_offset = 0  # running global-sample offset for refined_index
 
         # Precompute once for chunk lookup. A monotonic datetime column lets each
@@ -387,9 +372,6 @@ if not skip_step:
                 xqrs_verbose=xqrs_verbose,
             )
 
-            process_rate(data_pkl, results, signal_subset_df, parent_signal,
-                         params, sampling_rate, detection_mode)
-
             chunk_peak_df = results["peak_df"].copy()
             chunk_len = len(signal_subset)
             if _chunk_sample_offset > 0:
@@ -399,6 +381,10 @@ if not skip_step:
             # Accumulate and concatenate once after the loop; growing the array per
             # chunk re-copies everything already collected (quadratic).
             all_smoothed_parts.append(results.get("smoothed", np.array([])))
+            all_gap_parts.append(np.asarray(results["gap_mask"], dtype=bool))
+            for key in intermediate_keys:
+                if key in results:
+                    all_intermediate_parts[key].append(np.asarray(results[key]))
             _chunk_sample_offset += chunk_len
 
         # end of per-chunk loop ─────────────────────────────────────────
@@ -412,8 +398,18 @@ if not skip_step:
             smoothed = (
                 np.concatenate(all_smoothed_parts) if all_smoothed_parts else np.array([])
             )
-            results = {"peak_df": peak_df_merged, "smoothed": smoothed}
+            results = {"peak_df": peak_df_merged, "smoothed": smoothed,
+                       "gap_mask": np.concatenate(all_gap_parts) if all_gap_parts else np.zeros(0, bool)}
+            n_chunks = len(all_signal_subset_dfs)
+            for key, parts in all_intermediate_parts.items():
+                if len(parts) == n_chunks:
+                    results[key] = np.concatenate(parts)
             params = base_params  # use deployment-level params for cleanup config
+
+            # Write the rate signal and intermediates once, from all chunks. Calling this
+            # per chunk overwrote signal_data each time and kept only the last chunk.
+            process_rate(data_pkl, results, signal_subset_df, parent_signal,
+                         params, sampling_rate, detection_mode)
 
     if not skip_step:
         # ============================================================
@@ -421,278 +417,20 @@ if not skip_step:
         # ============================================================
 
         # ------------------------------------------------------------
-        # 0. CONFIG
+        # 0-3. BEAT LABELLING (shared with streamlit/pages/6_peak_detect.py)
         # ------------------------------------------------------------
-        HR_JUMP_FRAC = params["HR_JUMP_FRAC"]
-        MIN_SUGGESTED_PEAK_HEIGHT = params["MIN_PEAK_HEIGHT"]
         MIN_RR_SEC = params["MIN_RR_SEC"]
         MAX_HR_BPM = params["MAX_HR_BPM"]
         MIN_HR_BPM = params["MIN_HR_BPM"]
         fs = sampling_rate  # e.g. 100 or 400
-        UP_JUMP_SEARCH_RADIUS_SEC = params.get("SEARCH_RADIUS_SEC", 0.2)
-        try:
-            UP_JUMP_SEARCH_RADIUS_SEC = float(UP_JUMP_SEARCH_RADIUS_SEC)
-        except (TypeError, ValueError):
-            UP_JUMP_SEARCH_RADIUS_SEC = 0.2
-        UP_JUMP_SEARCH_RADIUS_SAMPLES = max(1, int(round(UP_JUMP_SEARCH_RADIUS_SEC * fs)))
-        CONFLICT_GAP_FACTOR = params.get("ANTI_DOUBLE_GAP_FACTOR")
-        if CONFLICT_GAP_FACTOR is None:
-            CONFLICT_GAP_FACTOR = params.get("HR_CONFLICT_RR_FACTOR")
-        try:
-            CONFLICT_GAP_FACTOR = float(CONFLICT_GAP_FACTOR) if CONFLICT_GAP_FACTOR is not None else 0.75
-        except (TypeError, ValueError):
-            CONFLICT_GAP_FACTOR = 0.75
-        try:
-            CONFLICT_ROLLING_WINDOW_SEC = float(params.get("ANTI_DOUBLE_ROLLING_WINDOW_SEC", 10.0))
-            if CONFLICT_ROLLING_WINDOW_SEC <= 0:
-                CONFLICT_ROLLING_WINDOW_SEC = 10.0
-        except (TypeError, ValueError):
-            CONFLICT_ROLLING_WINDOW_SEC = 10.0
-        CONFLICT_LOCAL_NEIGHBORS = 30
-        pick_last_raw = params.get("PICK_LAST_IN_CONFLICT_PAIR", True)
-        if isinstance(pick_last_raw, bool):
-            PICK_LAST_IN_CONFLICT_PAIR = pick_last_raw
-        elif isinstance(pick_last_raw, (int, float)):
-            PICK_LAST_IN_CONFLICT_PAIR = bool(pick_last_raw)
-        else:
-            PICK_LAST_IN_CONFLICT_PAIR = str(pick_last_raw).strip().lower() in {"true", "1", "yes", "y", "on"}
         FILL_METHOD = "interp"      # "ffill" or "interp"
-
-        # ============================================================
-        # 1. PULL PEAKS AND BUILD BASE HR TABLE
-        # ============================================================
-        peak_df = results["peak_df"].copy()
-        smoothed = results["smoothed"]
-
-        # accepted peaks (before we alter for DOWN/UP jumps)
-        accepted = peak_df[peak_df["key"] == "beat_auto_detect_accepted"].sort_values(
-            "refined_index"
-        ).reset_index(drop=True)
-
-        # make an HR table from accepted only, to detect jumps
-        if len(accepted) > 1:
-            rr_sec = np.diff(accepted["refined_index"].to_numpy()) / fs
-            inst_hr = 60.0 / rr_sec
-            hr_df = pd.DataFrame({
-                "idx": accepted["refined_index"].iloc[1:].to_numpy(),
-                "datetime": accepted["datetime"].iloc[1:].to_numpy() if "datetime" in accepted else None,
-                "hr_bpm": inst_hr
-            })
-        else:
-            hr_df = pd.DataFrame(columns=["idx", "datetime", "hr_bpm"])
-
-        # detect jumps
-        if not hr_df.empty:
-            hr_df["prev_hr_bpm"] = hr_df["hr_bpm"].shift(1)
-            hr_df["frac_change"] = (hr_df["hr_bpm"] - hr_df["prev_hr_bpm"]) / hr_df["prev_hr_bpm"]
-            big_jump_mask = hr_df["prev_hr_bpm"].notna() & (hr_df["frac_change"].abs() > HR_JUMP_FRAC)
-            jumps = hr_df[big_jump_mask].copy()
-            down_jumps = jumps[jumps["frac_change"] < 0].copy()
-            up_jumps = jumps[jumps["frac_change"] > 0].copy()
-        else:
-            down_jumps = pd.DataFrame()
-            up_jumps = pd.DataFrame()
-
-
-        # ============================================================
-        # 2. HANDLE DOWN JUMPS: try to insert a SUGGESTED beat
-        # ============================================================
-        suggested_rows = []
-
-        for _, row in down_jumps.iterrows():
-            this_idx = int(row["idx"])
-            # find prev accepted beat index
-            prev_idx = int(accepted.loc[accepted["refined_index"] < this_idx, "refined_index"].max())
-
-            search_sig = smoothed[prev_idx:this_idx]
-            if len(search_sig) < 3:
-                continue
-
-            # find local max
-            local_rel_idx = np.argmax(search_sig)
-            local_abs_idx = prev_idx + local_rel_idx
-            local_val = smoothed[local_abs_idx]
-
-            if local_val >= MIN_SUGGESTED_PEAK_HEIGHT:
-                suggested_rows.append({
-                    "refined_index": local_abs_idx,
-                    "height_original": local_val,
-                    "height_normalized": np.nan,
-                    "datetime": signal_subset_df["datetime"].iloc[local_abs_idx]
-                        if "datetime" in signal_subset_df
-                        else pd.NaT,
-                    "key": "beat_auto_detect_suggested"
-                })
-
-        if suggested_rows:
-            suggested_df = pd.DataFrame(suggested_rows)
-            peak_df = pd.concat([peak_df, suggested_df], ignore_index=True)
-
-        # re-sort after adding suggestions
-        peak_df = peak_df.sort_values("refined_index").reset_index(drop=True)
-
-        def _apply_conflict_pair_rejection(df):
-            accepted_tmp = df[df["key"].isin([
-                "beat_auto_detect_accepted",
-                "beat_auto_detect_suggested"
-            ])].sort_values("refined_index").reset_index(drop=True)
-            if len(accepted_tmp) <= 1:
-                return df
-            idxs = accepted_tmp["refined_index"].astype(int).to_numpy()
-            rr_all = np.diff(idxs) / fs if len(idxs) > 1 else np.array([])
-            if rr_all.size == 0:
-                return df
-            interval_midpoints = (idxs[:-1].astype(float) + idxs[1:].astype(float)) / 2.0
-            half_window_samples = max(1.0, (CONFLICT_ROLLING_WINDOW_SEC * fs) / 2.0)
-            # interval_midpoints is sorted (idxs is), so the rolling window for every
-            # pair can be located with two vectorized binary searches instead of
-            # building a full-length boolean mask per iteration.
-            win_lo = np.searchsorted(
-                interval_midpoints, interval_midpoints - half_window_samples, side="left"
-            )
-            win_hi = np.searchsorted(
-                interval_midpoints, interval_midpoints + half_window_samples, side="right"
-            )
-            reject_indices = []
-            for i in range(len(idxs) - 1):
-                a = int(idxs[i])
-                b = int(idxs[i + 1])
-                rr = (b - a) / fs
-                local_rr = rr_all[win_lo[i]:win_hi[i]]
-                local_rr = local_rr[np.isfinite(local_rr) & (local_rr > 0)]
-                if local_rr.size == 0:
-                    lo = max(0, i - CONFLICT_LOCAL_NEIGHBORS)
-                    hi = min(len(rr_all), i + CONFLICT_LOCAL_NEIGHBORS + 1)
-                    local_rr = rr_all[lo:hi]
-                    local_rr = local_rr[np.isfinite(local_rr) & (local_rr > 0)]
-                if local_rr.size == 0:
-                    continue
-                rr_ref = float(np.median(local_rr))
-                if rr < (CONFLICT_GAP_FACTOR * rr_ref):
-                    reject_indices.append(a if PICK_LAST_IN_CONFLICT_PAIR else b)
-            if reject_indices:
-                # One vectorized membership test rather than a full frame scan per reject.
-                df.loc[
-                    df["refined_index"].isin(reject_indices),
-                    "key",
-                ] = "beat_auto_detect_rejected_conflict"
-            return df
-
-        # First anti-double pass before up-jump cleanup.
-        peak_df = _apply_conflict_pair_rejection(peak_df)
-
-        # Recompute up jumps from the conflict-cleaned sequence.
-        accepted_after_conflict = peak_df[peak_df["key"].isin([
-            "beat_auto_detect_accepted",
-            "beat_auto_detect_suggested"
-        ])].sort_values("refined_index").reset_index(drop=True)
-        if len(accepted_after_conflict) > 1:
-            rr_sec2 = np.diff(accepted_after_conflict["refined_index"].to_numpy()) / fs
-            inst_hr2 = 60.0 / rr_sec2
-            hr_df2 = pd.DataFrame({
-                "idx": accepted_after_conflict["refined_index"].iloc[1:].to_numpy(),
-                "hr_bpm": inst_hr2
-            })
-            hr_df2["prev_hr_bpm"] = hr_df2["hr_bpm"].shift(1)
-            hr_df2["frac_change"] = (hr_df2["hr_bpm"] - hr_df2["prev_hr_bpm"]) / hr_df2["prev_hr_bpm"]
-            big_jump_mask2 = hr_df2["prev_hr_bpm"].notna() & (hr_df2["frac_change"].abs() > HR_JUMP_FRAC)
-            up_jumps = hr_df2[big_jump_mask2 & (hr_df2["frac_change"] > 0)].copy()
-        else:
-            up_jumps = pd.DataFrame()
-
-
-        # ============================================================
-        # 3. HANDLE UP JUMPS: reject spurious early beat, maybe mark gap
-        # ============================================================
-        nan_segments = []        # explicit gaps we want to be NaN
         auto_nan_intervals = []  # gaps the rebuild later discovers
-
-        # This loop mutates peak_df as it goes (rejecting beats), and later iterations
-        # depend on earlier rejections, so it cannot be vectorized wholesale. Instead
-        # keep the lookups it needs as sorted numpy arrays and refresh them only when a
-        # rejection actually changes the active set — the original re-scanned the whole
-        # frame several times per row (~190 ms/row at 334k beats).
-        _AUTO_ACTIVE = ("beat_auto_detect_accepted", "beat_auto_detect_suggested")
-        _peak_idx_all = peak_df["refined_index"].astype(int).to_numpy()
-
-        def _active_sorted(strict):
-            """Sorted refined_index of active beats.
-
-            strict=True mirrors .isin(['..._accepted', '..._suggested']);
-            strict=False mirrors .str.contains('accepted|suggested'), which also
-            matches manually-added keys such as 'beat_manual_accepted'.
-            """
-            keys = peak_df["key"].astype(str)
-            mask = keys.isin(_AUTO_ACTIVE) if strict else keys.str.contains("accepted|suggested", regex=True)
-            vals = peak_df.loc[mask, "refined_index"].astype(int).to_numpy()
-            vals.sort()
-            return vals
-
-        _strict_active = _active_sorted(True)
-        _loose_active = _active_sorted(False)
-
-        for _, row in up_jumps.iterrows():
-            this_idx = int(row["idx"])
-            _pos = np.searchsorted(_strict_active, this_idx)
-            this_is_active = _pos < _strict_active.size and _strict_active[_pos] == this_idx
-            if not this_is_active:
-                continue
-            _prev_pos = np.searchsorted(_strict_active, this_idx, side="left") - 1
-            prev_upjump_idx = int(_strict_active[_prev_pos]) if _prev_pos >= 0 else None
-            # For up-jumps, enforce pair resolution first: keep later peak by default.
-            if prev_upjump_idx is not None:
-                reject_idx = prev_upjump_idx if PICK_LAST_IN_CONFLICT_PAIR else this_idx
-            else:
-            # 1) within the configured search window, find local max in hr_smoothed.
-            #    Then reject the nearest accepted/suggested beat to that local max.
-                lo = max(0, this_idx - UP_JUMP_SEARCH_RADIUS_SAMPLES)
-                hi = min(len(smoothed) - 1, this_idx + UP_JUMP_SEARCH_RADIUS_SAMPLES)
-                local_search_sig = smoothed[lo:hi + 1]
-                if len(local_search_sig) == 0:
-                    reject_idx = this_idx
-                else:
-                    local_max_idx = lo + int(np.argmax(local_search_sig))
-                    _c0 = np.searchsorted(_strict_active, lo, side="left")
-                    _c1 = np.searchsorted(_strict_active, hi, side="right")
-                    candidates = _strict_active[_c0:_c1]
-                    if len(candidates) == 0:
-                        reject_idx = this_idx
-                    else:
-                        reject_idx = int(candidates[np.argmin(np.abs(candidates - local_max_idx))])
-
-            peak_df.loc[peak_df["refined_index"] == reject_idx, "key"] = "beat_auto_detect_rejected"
-            # reject_idx just left the active set; drop it from both cached views.
-            _rp = np.searchsorted(_strict_active, reject_idx)
-            if _rp < _strict_active.size and _strict_active[_rp] == reject_idx:
-                _strict_active = np.delete(_strict_active, _rp)
-            _rl = np.searchsorted(_loose_active, reject_idx)
-            if _rl < _loose_active.size and _loose_active[_rl] == reject_idx:
-                _loose_active = np.delete(_loose_active, _rl)
-
-            # 2) get next accepted/suggested beat AFTER this_idx
-            _np_pos = np.searchsorted(_loose_active, reject_idx, side="right")
-            if _np_pos >= _loose_active.size:
-                continue
-
-            next_idx = int(_loose_active[_np_pos])
-
-            _pp_pos = np.searchsorted(_loose_active, reject_idx, side="left") - 1
-            if _pp_pos < 0:
-                continue
-            prev_idx = int(_loose_active[_pp_pos])
-
-            # 3) check if the interval prev_idx -> next_idx is too short
-            rr_fixed_sec = (next_idx - prev_idx) / fs
-            if rr_fixed_sec < MIN_RR_SEC:
-                # force this to be a NaN gap later
-                nan_segments.append((prev_idx, next_idx))
-                continue
-            # else we let the rebuild compute it later
-
-        # Second anti-double pass after up-jump cleanup.
-        peak_df = _apply_conflict_pair_rejection(peak_df)
-
-        # stash the updated peak_df
+        print("HR conflict resolution:", resolve_conflict_mode(
+            params.get("HR_CONFLICT_RESOLUTION"), _as_bool(params.get("PICK_LAST_IN_CONFLICT_PAIR"), default=True)))
+        peak_df, nan_segments = cleanup_heartbeat_peaks(
+            results["peak_df"], results["smoothed"], signal_subset_df, params, fs,
+            spike_mask=detector_spike_mask(results), ecg=signal_subset_df[channel].to_numpy(),
+        )
         results["peak_df"] = peak_df
 
         # ============================================================
@@ -702,62 +440,10 @@ if not skip_step:
         # QC_unusable_ecg and NaN out HR.  Everything outside those spans
         # is emitted as QC_usable_ecg.
         # ============================================================
-        MIN_CONSECUTIVE_REJECTS_FOR_GAP = 2
-
-        # Any rejection reason → gap threshold of 1.
-        # Conflict-pair rejections (double-beat artefact) → threshold of 2
-        # because one conflict rejection between two valid beats is expected.
-        REJECT_KEYS         = {"beat_auto_detect_rejected", "beat_auto_detect_rejected_conflict"}
-        CONFLICT_REJECT_KEY = "beat_auto_detect_rejected_conflict"
-
-        all_beats = peak_df[peak_df["key"].isin(
-            {"beat_auto_detect_accepted", "beat_auto_detect_suggested"} | REJECT_KEYS
-        )].sort_values("refined_index").reset_index(drop=True)
-
-        consecutive_reject_count    = 0
-        consecutive_conflict_count  = 0
-        reject_run_start_idx        = None
-        unusable_sample_spans       = []
-
-        def _close_reject_run(n_reject, n_conflict, run_start_idx, gap_end_sample):
-            # Threshold: 1 for any plain rejection, 2 if the run is ALL conflict-pair rejections
-            all_conflict = (n_reject == n_conflict)
-            threshold = MIN_CONSECUTIVE_REJECTS_FOR_GAP if all_conflict else 1
-            if n_reject >= threshold:
-                prev_good = peak_df[
-                    (peak_df["key"].isin(["beat_auto_detect_accepted", "beat_auto_detect_suggested"])) &
-                    (peak_df["refined_index"] < run_start_idx)
-                ]["refined_index"]
-                gap_start = int(prev_good.max()) if not prev_good.empty else run_start_idx
-                if gap_end_sample > gap_start:
-                    nan_segments.append((gap_start, gap_end_sample))
-                    unusable_sample_spans.append((gap_start, gap_end_sample))
-                    print(f"  Reject gap: samples {gap_start}–{gap_end_sample} "
-                          f"({n_reject} rejected, {n_conflict} conflict)")
-
-        for _, beat_row in all_beats.iterrows():
-            if beat_row["key"] in REJECT_KEYS:
-                if consecutive_reject_count == 0:
-                    reject_run_start_idx = int(beat_row["refined_index"])
-                consecutive_reject_count += 1
-                if beat_row["key"] == CONFLICT_REJECT_KEY:
-                    consecutive_conflict_count += 1
-            else:
-                if consecutive_reject_count > 0:
-                    _close_reject_run(
-                        consecutive_reject_count, consecutive_conflict_count,
-                        reject_run_start_idx, int(beat_row["refined_index"])
-                    )
-                    consecutive_reject_count   = 0
-                    consecutive_conflict_count = 0
-                    reject_run_start_idx       = None
-
-        # handle a reject run that reaches the end of the signal
-        if consecutive_reject_count > 0:
-            _close_reject_run(
-                consecutive_reject_count, consecutive_conflict_count,
-                reject_run_start_idx, len(signal_subset) - 1
-            )
+        unusable_sample_spans = reject_run_spans(peak_df, len(signal_subset))
+        for gap_start, gap_end_sample in unusable_sample_spans:
+            nan_segments.append((gap_start, gap_end_sample))
+            print(f"  Reject gap: samples {gap_start}–{gap_end_sample}")
 
 
         # ============================================================
@@ -768,6 +454,12 @@ if not skip_step:
             "beat_auto_detect_accepted",
             "beat_auto_detect_suggested"
         ])].sort_values("refined_index").reset_index(drop=True)
+
+        # RR slower than MIN_HR_BPM is lost signal, not a heartbeat: NaN (also in
+        # heart_rate_fixed) and QC_unusable_ecg, like a reject run.
+        slow_spans = slow_rr_spans(peak_for_hr["refined_index"].to_numpy(), fs, params)
+        unusable_sample_spans = list(unusable_sample_spans) + slow_spans
+        nan_segments.extend(slow_spans)
 
         n = len(signal_subset_df)
         hr_series = np.full(n, np.nan, dtype=float)
@@ -924,10 +616,6 @@ if not skip_step:
         # --- 6c. QC state events: unusable spans + usable spans between them ---
         # All NaN sources (RR too short, up-jump, consecutive-reject runs) contribute
         # to unusable spans.  Usable spans fill the gaps between them.
-        def _sample_to_dt(idx):
-            idx = max(0, min(idx, len(signal_subset_df) - 1))
-            return signal_subset_df["datetime"].iloc[idx]
-
         # Collect all unusable sample spans: explicit nan_segments + auto_nan_intervals
         all_unusable_spans = list(unusable_sample_spans)
         for (s, e) in nan_segments:
@@ -936,61 +624,8 @@ if not skip_step:
         for (s, e, _reason) in auto_nan_intervals:
             all_unusable_spans.append((s, e))
 
-        # Merge overlapping unusable spans
-        all_unusable_spans.sort(key=lambda x: x[0])
-        merged_unusable = []
-        for s, e in all_unusable_spans:
-            if merged_unusable and s <= merged_unusable[-1][1]:
-                merged_unusable[-1] = (merged_unusable[-1][0], max(merged_unusable[-1][1], e))
-            else:
-                merged_unusable.append((s, e))
-
-        # Build QC_unusable_ecg state rows
-        unusable_rows = []
-        for s, e in merged_unusable:
-            dt_start = _sample_to_dt(s)
-            dt_end   = _sample_to_dt(e)
-            duration_sec = (dt_end - dt_start).total_seconds()
-            if duration_sec > 0:
-                unusable_rows.append({
-                    "datetime":          dt_start,
-                    "key":               "QC_unusable_ecg",
-                    "short_description": "ECG quality unusable: consecutive rejected beats or invalid RR interval",
-                    "type":              "state",
-                    "duration":          duration_sec,
-                })
-
-        # Build QC_usable_ecg state rows (spans between unusable regions)
-        sig_start = _sample_to_dt(0)
-        sig_end   = _sample_to_dt(len(signal_subset_df) - 1)
-        usable_rows = []
-        cursor = sig_start
-        for s, e in merged_unusable:
-            gap_start_dt = _sample_to_dt(s)
-            gap_end_dt   = _sample_to_dt(e)
-            if gap_start_dt > cursor:
-                duration_sec = (gap_start_dt - cursor).total_seconds()
-                if duration_sec > 0:
-                    usable_rows.append({
-                        "datetime":          cursor,
-                        "key":               "QC_usable_ecg",
-                        "short_description": "ECG quality usable",
-                        "type":              "state",
-                        "duration":          duration_sec,
-                    })
-            cursor = gap_end_dt
-        if cursor < sig_end:
-            duration_sec = (sig_end - cursor).total_seconds()
-            if duration_sec > 0:
-                usable_rows.append({
-                    "datetime":          cursor,
-                    "key":               "QC_usable_ecg",
-                    "short_description": "ECG quality usable",
-                    "type":              "state",
-                    "duration":          duration_sec,
-                })
-
-        qc_df = pd.DataFrame(unusable_rows + usable_rows)
+        # Merge spans and build QC_unusable_ecg / QC_usable_ecg rows (shared with the review UIs).
+        qc_df = qc_state_rows(all_unusable_spans, signal_subset_df["datetime"])
 
         # --- 6d. merge all events and write into event_data ---
         combined_events = pd.concat(
@@ -1027,10 +662,10 @@ if not skip_step:
             "color_map": {
                 "heartbeat_auto_detect_accepted": "#4caf50",
                 "heartbeat_auto_detect_rejected": "#f44336",
-                "heartbeat_auto_detect_suggested": "#ffeb3b",
+                "heartbeat_auto_detect_suggested": "#19c3c3",
                 "heartbeat_manual_ok": "#2196f3",
-                "QC_unusable_ecg": "rgba(80, 80, 80, 0.5)",
-                "QC_usable_ecg": "rgba(100, 220, 100, 0.20)",
+                "QC_unusable_ecg": "rgba(255, 138, 128, 0.26)",
+                "QC_usable_ecg": "rgba(170, 240, 170, 0.20)",
             },
             "display_config": {
                 "heartbeat_auto_detect_accepted": {"symbol": "triangle-up", "y_offset_frac": 0.15},
@@ -1041,7 +676,8 @@ if not skip_step:
         }
 
         print(f"✅ Heartbeat events synced. "
-              f"{len(unusable_rows)} unusable spans, {len(usable_rows)} usable spans.")
+              f"{int((qc_df.key == 'QC_unusable_ecg').sum()) if not qc_df.empty else 0} unusable spans, "
+              f"{int((qc_df.key == 'QC_usable_ecg').sum()) if not qc_df.empty else 0} usable spans.")
 
 
 
@@ -1058,7 +694,7 @@ if not skip_step:
 
         notes_to_plot = {
             'heartbeat_auto_detect_accepted':  {'signal': 'ecg', 'symbol': 'triangle-up', 'color': '#4caf50', 'y_offset_frac': 0.15},
-            'heartbeat_auto_detect_suggested': {'signal': 'ecg', 'symbol': 'triangle-up', 'color': '#ffeb3b', 'y_offset_frac': 0.30},
+            'heartbeat_auto_detect_suggested': {'signal': 'ecg', 'symbol': 'triangle-up', 'color': '#19c3c3', 'y_offset_frac': 0.30},
             'heartbeat_auto_detect_rejected':  {'signal': 'ecg', 'symbol': 'triangle-up', 'color': '#f44336', 'y_offset_frac': 0.45},
             'heartbeat_manual_ok':             {'signal': 'ecg', 'symbol': 'circle',      'color': '#2196f3', 'y_offset_frac': 0.60},
             'strokebeat_auto_detect_accepted': {'signal': 'sr_smoothed', 'symbol': 'triangle-up', 'color': '#4caf50'},
