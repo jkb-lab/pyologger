@@ -193,7 +193,7 @@ def normalize_segmentation_run_cfg(
                 # Backward-compatible shortcut: group name directly maps to label_groups.
                 has_label_cfg_keys = any(
                     key in resolved_cfg
-                    for key in ("label_groups", "label_prefixes", "label_event_keys", "drop_labels", "event_keys")
+                    for key in ("label_groups", "label_prefixes", "label_event_keys", "drop_labels", "event_keys", "label_display", "signal_display")
                 )
                 if has_label_cfg_keys:
                     if not supervised_cfg.get("label_groups") and isinstance(resolved_cfg.get("label_groups"), dict):
@@ -206,6 +206,10 @@ def normalize_segmentation_run_cfg(
                         supervised_cfg["drop_labels"] = list(resolved_cfg.get("drop_labels") or [])
                     if "event_keys" not in supervised_cfg and isinstance(resolved_cfg.get("event_keys"), dict):
                         supervised_cfg["event_keys"] = copy.deepcopy(resolved_cfg.get("event_keys") or {})
+                    if "label_display" not in supervised_cfg and isinstance(resolved_cfg.get("label_display"), dict):
+                        supervised_cfg["label_display"] = copy.deepcopy(resolved_cfg.get("label_display") or {})
+                    if "signal_display" not in supervised_cfg and isinstance(resolved_cfg.get("signal_display"), dict):
+                        supervised_cfg["signal_display"] = copy.deepcopy(resolved_cfg.get("signal_display") or {})
                 elif not supervised_cfg.get("label_groups"):
                     supervised_cfg["label_groups"] = copy.deepcopy(resolved_cfg)
             supervised_cfg["label_group"] = label_group_name

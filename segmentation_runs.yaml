@@ -1734,6 +1734,26 @@ supervised_label_group_definitions:
       - calm_yawning
       - calm_other
       - calm_unspecified
+    # Display names and colours for figures and write-ups (manuscript legend order).
+    # Keys are the canonical label_groups classes; __uncertain__ is "unknown or
+    # below the confidence threshold". Swap names per project/species here.
+    label_display:
+      Active: {name: Travel, color: "#AD6969", description: Directed travel}
+      Feeding: {name: Feeding, color: "#D4A473", description: Chewing & gnawing}
+      Vigilant: {name: Vigilant, color: "#E3D9A0", description: Scanning and alert}
+      Drinking: {name: Drinking, color: "#D1E5EC", description: Watering hole}
+      Calm: {name: Grooming, color: "#7A8FC5", description: Grooming or repositioning}
+      __uncertain__: {name: Other, color: "#E2E3E3", description: Unknown or below confidence threshold}
+      Resting: {name: Resting, color: "#5D5D5E", description: No obvious movement}
+    # Project-specific names for signals/channels in figures and write-ups.
+    signal_display:
+      stroke_rate.stroke_rate: Stride rate
+      odba.odba: ODBA
+      prh.pitch: Pitch
+      prh.roll: Roll
+      dynamic_accel.dynX: Dynamic acceleration (x)
+      dynamic_accel.dynY: Dynamic acceleration (y)
+      dynamic_accel: Dynamic acceleration
     label_prefixes:
     - behavior_active_
     - behavior_calm_

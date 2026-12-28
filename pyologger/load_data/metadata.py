@@ -91,6 +91,18 @@ class Metadata:
         self.find_relations(verbose=False)
 
 
+    def __getstate__(self) -> dict:
+        """Pickle without the API token or the live client.
+
+        Snapshots (00_Metadata/metadata_snapshot.pkl, trimmed demo copies) are shared and
+        cached offline; they only need the tables. A loaded snapshot cannot query Notion:
+        build a fresh Metadata() for that.
+        """
+        state = self.__dict__.copy()
+        state["notion_token"] = ""
+        state["notion"] = None
+        return state
+
     def _headers(self):
         """Headers for raw HTTP calls to Notion."""
         return {

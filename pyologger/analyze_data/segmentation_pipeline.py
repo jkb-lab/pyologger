@@ -8353,6 +8353,76 @@ def _run_supervised_transfer(
     }
 
 
+def _run_supervised_lodo(
+    ctx: RunContext,
+    model_df: pd.DataFrame,
+    labeled_df: pd.DataFrame,
+    feat_cols: List[str],
+    label_order: List[str],
+    supervised_cfg: Dict[str, Any],
+    y_test: pd.Series,
+    y_pred: pd.Series,
+    key_test: pd.Series,
+    out_dir: str,
+) -> Dict[str, Any]:
+    """Leave-one-deployment-out RF check plus the training diagram.
+
+    On unless ``supervised.lodo: false``. Skipped, with the reason
+    recorded, when fewer than two deployments have labels. Uses the plain RF from
+    ``_build_supervised_estimator`` so it is comparable to the random holdout.
+    """
+    if not bool(supervised_cfg.get("lodo", True)):
+        return {"status": "disabled"}
+    from pyologger.analyze_data import lodo
+
+    labeled_deployments = sorted(labeled_df[lodo.DEPLOYMENT_COL].astype(str).unique())
+    if len(labeled_deployments) < 2:
+        print(f"[supervised] lodo skipped: labels from {len(labeled_deployments)} deployment(s)")
+        return {"status": "skipped", "reason": "fewer_than_2_labeled_deployments",
+                "labeled_deployments": labeled_deployments}
+
+    deployments_in_scope = sorted({str(s["deployment_id"]) for s in ctx.scope})
+    deployment_group = lodo.deployment_groups(deployments_in_scope, ctx.run_cfg.get("groups") or {})
+    random_split = lodo.RandomSplit(y_true=y_test, y_pred=y_pred, test_keys=set(key_test))
+
+    print(f"[supervised] lodo | folds={len(labeled_deployments)} | RSS={_get_rss_gb():.2f} GB")
+    result = lodo.evaluate(
+        labeled_df,
+        feat_cols,
+        label_order,
+        make_estimator=lambda: _build_supervised_estimator(supervised_cfg, "random_forest"),
+        random_split=random_split,
+        deployments_in_scope=deployments_in_scope,
+        deployment_group=deployment_group,
+    )
+    lodo.write_outputs(result, out_dir)
+
+    with open(os.path.join(ctx.output_root, "features", "feature_filter_report.json")) as f:
+        filter_report = json.load(f)
+    all_windows = model_df[[lodo.DEPLOYMENT_COL, "window_start"]]
+    flow = lodo.flow_boxes_from_run_cfg(
+        ctx.run_cfg, filter_report, len(model_df), len(feat_cols), labeled_df, deployments_in_scope, label_order
+    )
+    diagram_paths = lodo.write_training_diagram(
+        os.path.join(out_dir, "training_diagram"),
+        f"{ctx.run_name}: data flow, labels, validation and per-class performance",
+        flow,
+        all_windows,
+        labeled_df,
+        label_order,
+        random_split,
+        result,
+        label_display=supervised_cfg.get("label_display") or {},
+        repo_colors=_load_repo_color_mapping(),
+    )
+    pooled = result.summary["pooled"]
+    print(
+        f"[supervised] lodo pooled accuracy={pooled['lodo']['accuracy']:.3f} "
+        f"vs random split={pooled['random_split']['accuracy']:.3f}"
+    )
+    return {"status": "ok", **result.summary, "diagram": diagram_paths}
+
+
 def cmd_supervised(args):
     if not SKLEARN_AVAILABLE:
         raise RuntimeError("scikit-learn is required for supervised step")
@@ -8619,6 +8689,18 @@ def cmd_supervised(args):
     cm = confusion_matrix(y_test, baseline_y_pred, labels=label_order)
     cm_df = pd.DataFrame(cm, index=label_order, columns=label_order)
     cm_df.to_parquet(os.path.join(out_dir, "confusion_matrix_random_forest.parquet"))
+    lodo_summary = _run_supervised_lodo(
+        ctx=ctx,
+        model_df=model_df,
+        labeled_df=labeled_df,
+        feat_cols=feat_cols,
+        label_order=label_order,
+        supervised_cfg=supervised_cfg,
+        y_test=y_test,
+        y_pred=baseline_y_pred,
+        key_test=key_test,
+        out_dir=os.path.join(out_dir, "lodo"),
+    )
     if write_csv_debug:
         cm_df.to_csv(os.path.join(out_dir, "confusion_matrix_random_forest.csv"))
 
@@ -8983,6 +9065,7 @@ def cmd_supervised(args):
             },
             "rf_context_filters": rf_context_summary,
             "holdout_classification_report": rep,
+            "lodo": lodo_summary,
             "label_scan_summary": {
                 "eligible_event_rows": int(sum(int(row.get("eligible_event_rows", 0) or 0) for row in label_scan_rows)),
                 "quality_exclusion_event_rows": int(sum(int(row.get("quality_exclusion_event_rows", 0) or 0) for row in label_scan_rows)),
