@@ -864,6 +864,13 @@ class Metadata:
                 deployment_longitude = float(loc_row["Longitude"].iloc[0])
                 time_zone = loc_row["Time Zone"].iloc[0]
 
+        # No procedure Location yet: the Deployment DB carries its own Time Zone select.
+        if time_zone is None and "Time Zone" in deployment_db.columns:
+            dep_tz = deployment_db.loc[deployment_db["Deployment ID"] == deployment_id, "Time Zone"].dropna()
+            if not dep_tz.empty:
+                time_zone = dep_tz.iloc[0]
+                print(f"ℹ️ No procedure Location for {deployment_id}; using Deployment DB Time Zone {time_zone}.")
+
         # Step 8: bundle
         deployment_date = (
             deployment_id.split("_")[0] if "_" in deployment_id else None

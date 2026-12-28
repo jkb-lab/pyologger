@@ -124,6 +124,29 @@ def test_model_waits_for_enough_labels():
     assert not model.trained
 
 
+def test_logger_clock_correction_shifts_only_that_logger():
+    from types import SimpleNamespace
+    from pyologger.load_data.datareader import DataReader
+
+    t = pd.date_range("2026-11-26 14:00:00", periods=4, freq="1h", tz=TZ)
+    ll = pd.DataFrame({"datetime": t, "depth": [0.0, 1, 2, 3]})
+    mn = pd.DataFrame({"datetime": t, "pressure": [0.0, 1, 2, 3]})
+    corr = {"LL-05": {"offset_s": 2.0, "drift_s_per_hour": -0.1, "reference_time": "2026-11-26 14:00:00+13:00"}}
+    pm = SimpleNamespace(get_from_config=lambda names, section: {"logger_clock_corrections": corr})
+    fake = SimpleNamespace(param_manager=pm, signal_data={"depth": ll, "pressure": mn},
+                           signal_info={"depth": {"logger_id": "LL-05"}, "pressure": {"logger_id": "MN-05"}})
+    combined = pd.DataFrame({"datetime": t, "depth": [0.0, 1, 2, 3]})
+    fake.event_data = pd.DataFrame({"key": ["old", "QC_raw_corrupt_x"], "datetime": [t[0], t[1]]})
+    DataReader._apply_logger_clock_correction(fake, "LL-05", (combined, {}, {}, {}, {}), {("old", str(t[0]))})
+    shift_s = (pd.Series(t) - fake.signal_data["depth"]["datetime"]).dt.total_seconds().to_numpy()
+    np.testing.assert_allclose(shift_s, [2.0, 1.9, 1.8, 1.7])
+    np.testing.assert_allclose((pd.Series(t) - combined["datetime"]).dt.total_seconds().to_numpy(), [2.0, 1.9, 1.8, 1.7])
+    assert (fake.signal_data["pressure"]["datetime"] == t).all()
+    assert fake.signal_info["depth"]["clock_correction"]["offset_s"] == 2.0
+    assert fake.event_data["datetime"].iloc[0] == t[0]                                   # pre-existing event untouched
+    assert (t[1] - fake.event_data["datetime"].iloc[1]).total_seconds() == pytest.approx(1.9)  # import event shifted
+
+
 # ── edit operations, undo, and the durable GUI-notes copy ───────────────────
 
 def test_edit_ops_and_revert_restore_the_table():

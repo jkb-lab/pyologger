@@ -1,77 +1,126 @@
-from pyologger.io_operations.base_importer import BaseImporter
 import os
+import re
+
+import numpy as np
 import pandas as pd
-from datetime import datetime
 
-# TODO: Finish writing Little Leonardo-specific methods for .TXT files (will require getting data from Gdrive)
+from pyologger.io_operations.base_importer import BaseImporter
+from pyologger.utils.time_manager import process_datetime
+
+
 class LLImporter(BaseImporter):
-    """Little Leonardo-specific processing."""
+    """Little Leonardo velocity-meter importer for per-channel '.TXT' exports.
 
-    def process_files(self, files):
-        """Process CATS files, specifically handling .txt, ignoring .ubx, .ubc, and .bin files."""
-        # Filter out .ubx, .ubc, and .bin files
-        files = [f for f in files if not f.endswith(('.ubc', '.bin', '.ubx'))]
-        
-        # Parse the .txt file for expected intervals
-        txt_file = next((f for f in files if f.endswith('.txt')), None)
-        if txt_file:
-            print(f"Parsing {txt_file} for expected signal intervals.")
-            self.parse_txt_for_intervals(os.path.join(self.data_reader.data_folder, txt_file))
+    Each recording ships one '.TXT' file per channel (e.g. '*-Propeller.TXT',
+    '*-Depth.TXT'), with a 10-line header ("Channel:", "Units:", "Start date:",
+    "Start time:", "Interval(Sec):", ...) followed by one raw value per line.
+    Channels are at different native sample rates (e.g. ~32 Hz acceleration vs
+    1 Hz depth/propeller/temperature), so files are merged onto a shared
+    datetime axis rather than concatenated row-wise.
+    """
 
-        if not files:
-            print(f"No valid files found for {self.logger_manufacturer} logger.")
-            return None, None, None, None  # Return four None values
+    TXT_CHANNEL_RE = re.compile(
+        r"-(Acceleration-X|Acceleration-Y|Depth|Propeller|Temperature)\.TXT$",
+        re.IGNORECASE,
+    )
 
-        # Remove the .txt files from the list after processing them
-        files = [f for f in files if not f.endswith('.txt')]
+    def process_files(self, files, enforce_frequency=True):
+        txt_files = [f for f in files if self.TXT_CHANNEL_RE.search(f)]
+        if not txt_files:
+            print(f"⚠ No Little Leonardo channel TXT files found for {self.logger_id}.")
+            return None, None, None, None, None
 
-        # Concatenate the remaining files into one DataFrame
-        final_df = self.concatenate_and_save_csvs(files)
+        channel_frames = {}
+        header_info = {}
+        for fname in sorted(txt_files):
+            path = os.path.join(self.data_reader.data_folder, fname)
+            channel_label, header, values = self._parse_ll_txt(path)
+            start_dt = header["start_dt"]
+            interval_s = header["interval_s"]
+            channel_frames[channel_label] = pd.DataFrame({
+                "datetime": start_dt + pd.to_timedelta(np.arange(len(values)) * interval_s, unit="s"),
+                channel_label: values,
+            })
+            header_info[channel_label] = header
+            print(
+                f"{self.logger_manufacturer} file for {self.logger_id}: {fname} - "
+                f"parsed {len(values)} samples of '{channel_label}' "
+                f"({1.0 / interval_s:.3f} Hz, start {start_dt})."
+            )
 
-        # Rename columns
-        original_cols = final_df.columns.tolist()
+        # Merge all channels onto a shared datetime axis. 1 Hz and ~32 Hz
+        # timestamps essentially never match exactly, so a plain outer join on
+        # 'datetime' would be almost entirely NaN; use the highest-rate channel
+        # as the base axis and merge_asof the rest onto it.
+        base_label = min(header_info, key=lambda label: header_info[label]["interval_s"])
+        merged = channel_frames[base_label].sort_values("datetime").reset_index(drop=True)
+        for label, frame in channel_frames.items():
+            if label == base_label:
+                continue
+            interval_s = header_info[label]["interval_s"]
+            merged = pd.merge_asof(
+                merged,
+                frame.sort_values("datetime").reset_index(drop=True),
+                on="datetime",
+                direction="nearest",
+                tolerance=pd.Timedelta(seconds=interval_s / 2),
+            )
+
+        original_cols = [c for c in merged.columns if c != "datetime"]
         new_cols, channel_metadata = self.rename_channels(original_cols)
         if new_cols:
-            final_df.rename(columns=new_cols, inplace=True)
+            merged.rename(columns=new_cols, inplace=True)
             print(f"✅ Renamed columns for {self.logger_id}: {new_cols}")
         else:
             print(f"ℹ️ No column renames applied for {self.logger_id}.")
 
-        final_df = self._convert_stroke_rate_count_per_5s_to_spm(final_df, channel_metadata)
-        
-        # Process datetime and return metadata
-        final_df, datetime_metadata = self.data_reader.process_datetime(final_df, time_zone=self.data_reader.deployment_info['Time Zone'])
-        self.data_reader.logger_info[self.logger_id]['datetime_metadata'] = datetime_metadata
+        merged = self._convert_stroke_rate_count_per_5s_to_spm(merged, channel_metadata)
 
-        # Map data to signals and return signal information
+        # LL-04/05/06 share the same montage and therefore the same parent_signal
+        # values (depth, propeller, accelerometer, ...). group_data_by_signals
+        # resolves same-signal collisions across loggers with an incrementing
+        # "<signal>2", "3", ... suffix, so every tag's data is preserved;
+        # signal_info[<name>]['logger_id'] records which logger produced it.
+
+        final_df, datetime_metadata = process_datetime(
+            merged,
+            time_zone=self.data_reader.deployment_info.get("Time Zone"),
+            channel_metadata=channel_metadata,
+        )
+        self.data_reader.logger_info[self.logger_id]["datetime_created_from"] = datetime_metadata.get(
+            "datetime_created_from"
+        )
+        self.data_reader.logger_info[self.logger_id]["fs"] = [datetime_metadata.get("fs")]
+
         signal_groups, signal_info = self.group_data_by_signals(final_df, self.logger_id, channel_metadata)
 
         return final_df, channel_metadata, datetime_metadata, signal_groups, signal_info
 
-    def concatenate_and_save_csvs(self, csv_files):
-        """Concatenates multiple CSV and Parquet files into one DataFrame."""
-        dfs = []
-        for file in csv_files:
-            file_path = os.path.join(self.data_reader.data_folder, file)
-            try:
-                data = self._read_file(file_path)
-                dfs.append(data)
-                print(f"{self.logger_manufacturer} file: {file} - Successfully processed.")
-            except Exception as e:
-                print(f"Error processing file {file}: {e}")
+    @staticmethod
+    def _parse_ll_txt(path):
+        """Parse one Little Leonardo channel TXT file: 10-line header + 1 value/line."""
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            header_lines = [next(f) for _ in range(10)]
+            values = pd.read_csv(f, header=None).iloc[:, 0].to_numpy(dtype=float)
 
-        if len(dfs) > 1:
-            concatenated_df = pd.concat(dfs, ignore_index=True)
-        else:
-            concatenated_df = dfs[0]
+        def _field(line):
+            parts = [p.strip().strip('"') for p in line.split(",", 1)]
+            return parts[1].strip().strip('"') if len(parts) > 1 else None
 
-        return concatenated_df
+        fields = {}
+        for line in header_lines:
+            key = line.split(",", 1)[0].strip().strip('"')
+            fields[key] = _field(line)
 
-    def print_txt_content(self, txt_file):
-        """Prints the content of a .txt file."""
-        file_path = os.path.join(self.data_reader.data_folder, txt_file)
-        with open(file_path, 'r') as file:
-            print(file.read())
+        channel_label = fields["Channel:"]
+        unit = fields["Units:"]
+        start_date = fields["Start date:"]
+        start_time = fields["Start time:"]
+        interval_s = float(fields["Interval(Sec):"])
+        start_dt = pd.to_datetime(f"{start_date} {start_time}", format="%m/%d/%Y %I:%M:%S %p")
+
+        header = {"start_dt": start_dt, "interval_s": interval_s, "unit": unit, "n": len(values)}
+        return channel_label, header, values
 
     def _convert_stroke_rate_count_per_5s_to_spm(self, df: pd.DataFrame, channel_metadata: dict) -> pd.DataFrame:
         updated_df = df
