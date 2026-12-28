@@ -1,0 +1,129 @@
+/* Peak detection review (app.py): dark-blue theme matching the other pyologger Dash apps.
+   The old 7-stage app (app_staged.py) keeps its own theme in ../assets/. */
+
+/* Dark-blue palette shared with dash/integrated, mini-dash and the video viewer. */
+:root {
+  color-scheme: dark;
+  --bg: #021524;
+  --panel: #0e2131;
+  --panel-low: #081a29;
+  --text: #d1e5fa;
+  --text-2: #b8d4ee;
+  --muted: #8eb0cb;
+  --border: rgba(140, 180, 210, 0.18);
+  --input-bg: #182c3d;
+  --input-text: #d1e5fa;
+  --hover: #243747;
+  --accent: #3d86bd;
+  --accent-text: #ffffff;
+  --primary: #95ccfe;
+  --rail: #243747;
+  --chart-surface: #0a2b42;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+.app { display: flex; min-height: 100vh; }
+
+.sidebar {
+  width: 340px; flex: 0 0 340px; box-sizing: border-box; height: 100vh; overflow-y: auto;
+  padding: 10px; background: var(--bg); border-right: 1px solid var(--border);
+}
+.sidebar h3 { margin: 4px 0 10px; color: var(--text); }
+
+.main { flex: 1; min-width: 0; height: 100vh; overflow-y: auto; box-sizing: border-box; padding: 10px; }
+
+.card {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px; margin-bottom: 10px; color: var(--text);
+}
+.card-title { display: flex; align-items: center; margin-bottom: 4px; font-weight: 700; color: var(--text); }
+.step-num {
+  background: var(--accent); color: var(--accent-text); border-radius: 50%; width: 20px; height: 20px;
+  display: inline-flex; align-items: center; justify-content: center; font-size: 12px; margin-right: 8px;
+}
+.hint { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.field-label { font-size: 12px; margin-top: 6px; display: block; color: var(--text-2); }
+.subhead { font-weight: 700; font-size: 12px; margin: 6px 0 4px; color: var(--text); }
+.row { display: flex; gap: 6px; }
+.row > * { flex: 1; }
+
+.setting { margin-bottom: 8px; }
+.setting-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text); }
+.ends { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
+
+.small { font-size: 12px; color: var(--text); }
+.status { font-size: 13px; margin: 2px 0 8px; color: var(--text-2); }
+.summary-row { display: flex; gap: 10px; margin-bottom: 8px; }
+.plot-card { background: #ffffff !important; }
+.chart-card { background: var(--chart-surface); border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+.xqrs { font-size: 12px; color: var(--text-2); padding: 2px 8px 6px; }
+.key-panel { flex: 2; font-size: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+             background: var(--panel); color: var(--text); }
+.key-panel .meaning { color: var(--text-2); }
+
+details > summary { font-size: 12px; cursor: pointer; color: var(--text-2); margin-top: 6px; }
+
+/* Buttons */
+button {
+  font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  background: var(--input-bg); color: var(--text); border: 1px solid var(--border);
+}
+button:hover { background: var(--hover); }
+button.primary { background: var(--accent); color: var(--accent-text); border: none; font-weight: 700; padding: 8px; }
+button.primary:hover { filter: brightness(1.08); }
+button.wide { width: 100%; }
+
+/* Text / number inputs */
+input.dash-input, .dash-input {
+  background: var(--input-bg); color: var(--input-text); border: 1px solid var(--border);
+  border-radius: 4px; padding: 3px 6px; font-size: 12px; box-sizing: border-box;
+}
+input.dash-input::placeholder { color: var(--muted); }
+
+/* Dropdowns (dcc.Dropdown, react-select) */
+.Select-control { background: var(--input-bg) !important; border-color: var(--border) !important; color: var(--input-text); }
+.Select-placeholder, .Select--single > .Select-control .Select-value { color: var(--muted); }
+.Select-value-label, .Select-input > input { color: var(--input-text) !important; }
+.Select-menu-outer { background: var(--panel); border-color: var(--border); z-index: 10; }
+.Select-option { background: var(--panel); color: var(--text); }
+.Select-option.is-focused { background: var(--hover); color: var(--text); }
+.Select-option.is-selected { background: var(--hover); color: var(--text); font-weight: 600; }
+.Select--multi .Select-value { background: var(--hover); border-color: var(--border); color: var(--text); }
+.Select-arrow { border-top-color: var(--muted); }
+
+/* Sliders (dcc.Slider, rc-slider) */
+.rc-slider-rail { background: var(--rail); }
+.rc-slider-track { background: var(--accent); }
+.rc-slider-handle { border-color: var(--accent); background: var(--panel); }
+.rc-slider-dot { border-color: var(--rail); background: var(--panel); }
+.rc-slider-dot-active { border-color: var(--accent); }
+.rc-slider-mark-text { color: var(--muted); font-size: 11px; }
+.rc-slider-mark-text-active { color: var(--text-2); }
+
+/* Checklists / radios */
+label { color: var(--text); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+
+/* Setting rows: icon, label + italic variable name, number box. */
+.param-icon { width: 32px; height: 20px; flex: 0 0 32px; margin-right: 6px; opacity: 0.95; }
+.param-name { flex: 1; display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.param-key { font-style: italic; font-size: 10px; color: var(--muted); font-weight: 300; letter-spacing: 0.02em;
+             overflow: hidden; text-overflow: ellipsis; }
+.ends-top { margin: 0 0 4px; font-size: 11px; color: var(--text-2); }
+
+/* Popularity dots layered on the slider rail (rail centre = 7px below the rc-slider top, 25px insets). */
+.slider-wrap { position: relative; }
+.pop-strip { position: absolute; top: 7px; left: 25px; right: 25px; height: 0; pointer-events: none; z-index: 2; }
+.pop-dot { position: absolute; top: 0; border-radius: 50%; transform: translate(-50%, -50%); opacity: 0.9;
+           border: 1px solid var(--bg); pointer-events: auto; cursor: help; }
+.pop-dot:hover { opacity: 1; outline: 1px solid var(--text); }
+.rc-slider-handle { z-index: 3; }
+.species-key { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--text-2); margin-bottom: 6px; }
+.species-chip { display: inline-flex; align-items: center; gap: 4px; }
+.swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
