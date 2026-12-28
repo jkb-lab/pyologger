@@ -488,3 +488,38 @@ seg_runs = config.get("segmentation_runs", {})
 - [ ] New run config key → `segmentation_runs.yaml` Structure section
 
 **Remember**: `organism_id` is canonical in all new outputs; `animal_id` is legacy for NetCDF/DiveDB upload only.
+
+### Known-posture calibration references (step 03)
+
+Deployment `parameter_log.json` entries may define
+`03_tagtoanimal_settings.reference_posture` with `start_time`, `end_time`
+(timezone-aware timestamps) and `expected_animal_acc_unit_vector`.
+Step 03 uses this interval instead of `settings.calm_horizontal_*`, recomputes
+its calibrated acceleration mean, and stores `measured_tag_acc_mean` in
+`[ax, ay, az]` order and `equivalent_horizontal_abar0`. `[0, 0, 1]` is a
+belly-horizontal reference; `[0, 0, -1]` is back-horizontal and negates the
+measured mean before passing it to the unchanged rotation function. Other
+reference directions are rejected. Without this optional entry the existing
+calm-horizontal workflow applies. `abar0` records the actual rotation input.
+This reference is supported in the full-sensor branch of step 03.
+
+An optional `03_tagtoanimal_settings.movement_reference` records `start_time`,
+`end_time`, `animal_axis`, `motion_type`, `roll_change_expected`,
+`heading_change_expected`, `repetition_count`, and `description`.
+It is currently an observation only (`use_for_rotation: false`), with no
+movement-based rotation fit. An axis of translational movement differs from
+an axis of rotation. In particular, translation parallel to gravity cannot
+resolve mounting yaw. TagTools' `processing/prh_predictor1.m` uses a horizontal
+rest plus roll-free dive pitching to minimize lateral acceleration, with dive
+direction resolving the 180-degree ambiguity; it is not a jump calibration.
+
+An optional `03_tagtoanimal_settings.upright_reference_posture` supplies
+`start_time` and `end_time` for a head-up upright reference. With the primary
+horizontal reference, step 03 computes its tag acceleration mean and uses
+a rotation about the levelled dorsal axis to put its horizontal projection
+on -x (the existing PRH function defines pitch up as negative x). The primary
+reference remains exact; nonorthogonality of the two measured vectors remains
+as residual upright tilt. Parallel references are rejected. The matching
+video body axes are `{forward: "-x", left: "-y", up: "+z"}`. The optional
+argument defaults to None, preserving single-reference rotation behavior.
+

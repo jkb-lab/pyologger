@@ -53,6 +53,7 @@ All stages run from `pyologger/` using `Snakefile`:
 | 04 | `workflows/04_stroke_detect.py` | Stroke rate signal in `data.pkl` |
 | 05 | `workflows/05_heartbeat_detect.py` | Heart rate signal in `data.pkl` |
 | 06 | `workflows/06_export_data.py` | Export NetCDF for DiveDB upload |
+| 07 (optional) | `workflows/07_dead_reckoning.py` (lib: `process_data/dead_reckoning.py`, tagtools ports) | `outputs/dead_reckoning/{run}_track.csv/.png`, `_meta.json`: tagtools `htrack` from step-03-levelled A/M + external (GPS) speed, origin = first GPS fix. Driven by `dead_reckoning_runs` in config.yaml; `snakemake dead_reckoning_all`. |
 
 ## Segmentation pipeline stages (09–14)
 

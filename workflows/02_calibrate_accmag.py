@@ -267,12 +267,27 @@ if not skip_step:
         "transformation_log": ["calculated_inclination_angle"]
     }
 
-    # Apply the fix_offset_3d function to adjust accelerometer data
-    result = estimate_offset_triaxial(acc_data)
+    # Per-deployment opt-out (parameter_log settings.skip_acc_offset_calibration): the
+    # offset fit needs wide orientation coverage; on short, mostly upright records it
+    # is ill-conditioned and can shrink |a| well below 1 g. Use with an importer-side
+    # calibration such as settings.acc_rest_normalization.
+    skip_acc_offset = param_manager.get_from_config(
+        ["skip_acc_offset_calibration"], section="settings"
+    ).get("skip_acc_offset_calibration")
+    if skip_acc_offset is not None and not isinstance(skip_acc_offset, bool):
+        raise ValueError(f"settings.skip_acc_offset_calibration must be true/false, got {skip_acc_offset!r}")
 
-    # Extract the adjusted data and calibration info
-    adjusted_data_acc = result['X']
-    calibration_info_acc = result['G']
+    if skip_acc_offset:
+        adjusted_data_acc = acc_data
+        calibration_info_acc = {"skipped": "settings.skip_acc_offset_calibration"}
+        print("Skipping accelerometer offset calibration (settings.skip_acc_offset_calibration).")
+    else:
+        # Apply the fix_offset_3d function to adjust accelerometer data
+        result = estimate_offset_triaxial(acc_data)
+
+        # Extract the adjusted data and calibration info
+        adjusted_data_acc = result['X']
+        calibration_info_acc = result['G']
 
     print("Adjusted Data:\n", adjusted_data_acc)
     print("Calibration Info:\n", calibration_info_acc)
@@ -300,15 +315,30 @@ if not skip_step:
                 'signal': 'accelerometer'}
         },
         "derived_from_signals": ["accelerometer"],
-        "transformation_log": ["estimated_offset_triaxial"]
+        "transformation_log": ["offset_calibration_skipped" if skip_acc_offset else "estimated_offset_triaxial"]
     }
 
-    # Apply the fix_offset_3d function to adjust magnetometer data
-    result = estimate_offset_triaxial(mag_data)
+    # Per-deployment opt-out (parameter_log settings.skip_mag_offset_calibration): the
+    # whole-record offset fit assumes the field is the same everywhere and the record spans
+    # many orientations; indoors/outdoors records violate the first and mostly upright
+    # records the second, and the fit can then bend heading more than it corrects it.
+    skip_mag_offset = param_manager.get_from_config(
+        ["skip_mag_offset_calibration"], section="settings"
+    ).get("skip_mag_offset_calibration")
+    if skip_mag_offset is not None and not isinstance(skip_mag_offset, bool):
+        raise ValueError(f"settings.skip_mag_offset_calibration must be true/false, got {skip_mag_offset!r}")
 
-    # Extract the adjusted data and calibration info
-    adjusted_data_mag = result['X']
-    calibration_info_mag = result['G']
+    if skip_mag_offset:
+        adjusted_data_mag = mag_data
+        calibration_info_mag = {"skipped": "settings.skip_mag_offset_calibration"}
+        print("Skipping magnetometer offset calibration (settings.skip_mag_offset_calibration).")
+    else:
+        # Apply the fix_offset_3d function to adjust magnetometer data
+        result = estimate_offset_triaxial(mag_data)
+
+        # Extract the adjusted data and calibration info
+        adjusted_data_mag = result['X']
+        calibration_info_mag = result['G']
 
     print("Adjusted Data:\n", adjusted_data_mag)
     print("Calibration Info:\n", calibration_info_mag)
@@ -338,7 +368,7 @@ if not skip_step:
                 'signal': 'magnetometer'}
         },
         "derived_from_signals": ["magnetometer"],
-        "transformation_log": ["estimated_offset_triaxial"]
+        "transformation_log": ["offset_calibration_skipped" if skip_mag_offset else "estimated_offset_triaxial"]
     }
 
     # Assuming acc_data and mag_data are extracted from the calibrated accelerometer and magnetometer data
