@@ -18,6 +18,7 @@ from pyologger.plot_data.plotter import *
 from pyologger.io_operations.base_exporter import *
 from pyologger.utils.data_manager import *
 from pyologger.calibrate_data.tag2animal import *
+from pyologger.calibrate_data.reference_posture import horizontal_reference_abar0
 from pyologger.utils.workflow_netcdf import (
     latest_processing_netcdf_path,
     netcdf_attr,
@@ -471,11 +472,22 @@ if not skip_step:
         # Calculate magnitude of static acceleration
         A_static = np.sqrt(static_x**2 + static_y**2 + static_z**2)
         
-        # Calculate pitch and roll from static components
-        pitch_deg_full = -np.degrees(np.arcsin(static_x / A_static))
+        # Pitch from static components, tagtools sign (descending = negative). Without a magnetometer the
+        # accelerometer convention and the mounting direction cannot be separated, so dives decide the sign.
+        pitch_plus_x = np.degrees(np.arcsin(static_x / A_static)).to_numpy()
+        pitch_sign, pitch_sign_evidence = forward_sign_from_dives(
+            pitch_plus_x, dive_depth_rate(data_pkl, datetime_data))
+        if pitch_sign is None and pitch_sign_evidence["dive_samples"] >= 60:
+            raise ValueError(f"dives do not decide the pitch sign ({pitch_sign_evidence}); check abar0 / dive detection")
+        if pitch_sign is None:
+            pitch_sign = -1  # no dives: keep the previous step-03 formula, recorded as unverified below
+            pitch_sign_note = "pitch sign UNVERIFIED (no dives): previous step-03 formula -asin(ax/|A|)"
+        else:
+            pitch_sign_note = f"pitch sign from dives (descending = negative): {pitch_sign_evidence}"
+        pitch_deg_full = pd.Series(pitch_sign * pitch_plus_x, index=static_x.index)
         roll_deg_full = np.degrees(np.arctan2(static_y, static_z))
-        
-        print(f"✅ Calculated pitch and roll from static components")
+
+        print(f"✅ Calculated pitch and roll from static components; {pitch_sign_note}")
         
         # ================================================================
         # Downsample Pitch and Roll to 1Hz
@@ -516,7 +528,9 @@ if not skip_step:
             "derived_from_signals": ["accelerometer"],
             "transformation_log": [
                 f"Calculated pitch/roll from static components (2s window) using Euler rotation with assumed abar0={abar0}. "
-                f"Downsampled to 1Hz. No heading (magnetometer not available)."
+                f"Downsampled to 1Hz. No heading (magnetometer not available).",
+                pitch_sign_note,
+                "roll = atan2(ay, az) of the levelled frame; its sign is not resolved without a magnetometer",
             ]
         }
         
@@ -633,6 +647,12 @@ if not skip_step:
     # Assign retrieved values to variables
         CALM_HORIZONTAL_START_TIME = settings.get("calm_horizontal_start_time")
         CALM_HORIZONTAL_END_TIME = settings.get("calm_horizontal_end_time")
+        reference_posture = param_manager.get_from_config(
+            ["reference_posture"], section="03_tagtoanimal_settings"
+        )["reference_posture"]
+        if reference_posture is not None:
+            CALM_HORIZONTAL_START_TIME = reference_posture["start_time"]
+            CALM_HORIZONTAL_END_TIME = reference_posture["end_time"]
         ZOOM_START_TIME = settings.get("zoom_window_start_time")
         ZOOM_END_TIME = settings.get("zoom_window_end_time")
         OVERLAP_START_TIME = settings.get("overlap_start_time")
@@ -712,6 +732,8 @@ if not skip_step:
     # Calculate robust finite means for ax/ay/az in calm window
         mean_values = filtered_df[['ax', 'ay', 'az']].apply(pd.to_numeric, errors='coerce').mean()
         mean_is_finite = np.isfinite(mean_values.values).all()
+        if reference_posture is not None and not mean_is_finite:
+            raise ValueError("Configured reference posture window has no finite acceleration mean")
 
         print(f"Average values between {start_time} and {end_time}:")
         print(mean_values)
@@ -748,6 +770,15 @@ if not skip_step:
             mean_values = pd.Series(abar0, index=['ax', 'ay', 'az'])
         else:
             abar0 = [mean_values['ax'], mean_values['ay'], mean_values['az']]
+        if reference_posture is not None:
+            abar0 = horizontal_reference_abar0(
+                mean_values.to_numpy(), reference_posture["expected_animal_acc_unit_vector"]
+            ).tolist()
+            reference_posture["measured_tag_acc_mean"] = mean_values.tolist()
+            reference_posture["measured_tag_acc_channels"] = ["ax", "ay", "az"]
+            reference_posture["source_signal"] = "calibrated_acc"
+            reference_posture["sample_count"] = len(filtered_df)
+            reference_posture["equivalent_horizontal_abar0"] = abar0
     # abar0 = [0, 0, -9.8] # to override - use this or similar for orca and other standard CATS tags
         deploy_latitude = data_pkl.deployment_info["Deployment Latitude"]
         deploy_longitude = data_pkl.deployment_info["Deployment Longitude"]
@@ -755,20 +786,45 @@ if not skip_step:
         print(f"Using location Lat: {deploy_latitude}, Lon: {deploy_longitude} and stationary readings of abar0: {str(abar0)} to orient tag.")
 
     # Use the function to get corrected orientation and heading for the entire dataset
-        pitch_deg, roll_deg, heading_deg, corrected_acc, corrected_mag, corrected_gyr = orientation_and_heading_correction(
-            abar0, 
-            latitude= deploy_latitude,
-            longitude= deploy_longitude,
-            acc_data=acc_data, 
-            mag_data=mag_data, 
-            gyr_data=gyr_data)
+        upright_reference = param_manager.get_from_config(
+            ["upright_reference_posture"], section="03_tagtoanimal_settings"
+        )["upright_reference_posture"]
+        upright_reference_acc = None
+        if upright_reference is not None:
+            if reference_posture is None:
+                raise ValueError("An upright reference requires a primary horizontal reference_posture")
+            upright_start = pd.Timestamp(upright_reference["start_time"])
+            upright_end = pd.Timestamp(upright_reference["end_time"])
+            upright_rows = calm_source_df[(calm_dt >= upright_start) & (calm_dt <= upright_end)]
+            upright_values = upright_rows[["ax", "ay", "az"]].to_numpy(dtype=float)
+            if len(upright_values) == 0 or not np.isfinite(upright_values).all():
+                raise ValueError("Upright reference window must contain finite calibrated acceleration samples")
+            upright_reference_acc = upright_values.mean(axis=0)
+            upright_reference["measured_tag_acc_mean"] = upright_reference_acc.tolist()
+            upright_reference["sample_count"] = len(upright_values)
+        depth_rate = dive_depth_rate(data_pkl, acc_df['datetime'])
+        pitch_deg, roll_deg, heading_deg, corrected_acc, corrected_mag, corrected_gyr, animal_frame = orientation_and_heading_correction(
+            abar0,
+            latitude=deploy_latitude,
+            longitude=deploy_longitude,
+            acc_data=acc_data,
+            mag_data=mag_data,
+            depth_rate=depth_rate,
+            gyr_data=gyr_data,
+            upright_reference_acc=upright_reference_acc)
+        print(f"[tag2animal] animal frame: {animal_frame}")
 
     # Define multiple key-value pairs to add under a section
         settings_to_add = {
             "declination_latitude": deploy_latitude,
             "declination_longitude": deploy_longitude,
-            "abar0": ', '.join(f"{value:.3f}" for value in mean_values)
+            "abar0": ', '.join(f"{value:.3f}" for value in abar0),
+            "animal_frame": animal_frame,
         }
+        if reference_posture is not None:
+            settings_to_add["reference_posture"] = reference_posture
+        if upright_reference is not None:
+            settings_to_add["upright_reference_posture"] = upright_reference
 
     # Add the settings under a specific section
         param_manager.add_to_config(entries=settings_to_add, section="03_tagtoanimal_settings")
@@ -802,7 +858,12 @@ if not skip_step:
                             'signal': 'magnetometer'}
             },
             "derived_from_signals": ["accelerometer", "magnetometer"],
-            "transformation_log": [f"calculated_pitch_roll_heading using abar0: {abar0} from calibration period with start time: {start_time} and end time: {end_time} at Deployment Latitude: {deploy_latitude} and Deployment Longitude: {deploy_longitude}."]
+            "transformation_log": [
+                f"calculated_pitch_roll_heading using abar0: {abar0} from calibration period with start time: {start_time} and end time: {end_time} at Deployment Latitude: {deploy_latitude} and Deployment Longitude: {deploy_longitude}.",
+                f"tagtools FRU frame (a2pr pitch/roll, body_axes heading + declination): acc_to_fru {animal_frame['acc_to_fru']}, "
+                f"mag_to_fru {animal_frame['mag_to_fru']}, {animal_frame['acc_convention']}, forward from {animal_frame['forward_source']}.",
+            ],
+            "convention": animal_frame["convention"],
         }
 
     # Step 2: Create DataFrames for corrected accelerometer, magnetometer, and gyroscope data

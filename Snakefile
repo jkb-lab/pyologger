@@ -180,6 +180,9 @@ make_map_run_names = _make_map_runs()
 make_map_markers = [f".snakemake_maps/{r}/02_render.done" for r in make_map_run_names]
 make_phylogeny_run_names = _make_phylogeny_runs()
 make_phylogeny_markers = [f".snakemake_phylogenies/{r}/02_render.done" for r in make_phylogeny_run_names]
+dead_reckoning_markers = [
+    f".snakemake_dead_reckoning/{r}/07_dead_reckoning.done" for r in (config.get("dead_reckoning_runs") or {})
+]
 processing_output_targets = [
     f"{private_data_root}/{dataset}/{deployment}/outputs/{deployment}_output.nc"
     for dataset, deployment in dataset_deployment_pairs
@@ -494,3 +497,33 @@ rule make_phylogeny_render:
         summary_output=lambda wildcards: f"/tmp/{wildcards.run_name}_phylo_render_summary.json"
     shell:
         "{params.python} workflows/21_make_phylogeny.py --config {ACTIVE_SEGMENTATION_CONFIG} --run-name {wildcards.run_name} render --output {params.summary_output} && mkdir -p $(dirname {output}) && touch {output}"
+
+
+# Step 07 (optional): dead-reckoned track (tagtools htrack) from tag heading + GPS speed
+rule dead_reckoning_all:
+    input:
+        dead_reckoning_markers
+
+
+rule dead_reckoning:
+    output:
+        ".snakemake_dead_reckoning/{run_name}/07_dead_reckoning.done"
+    params:
+        python=PYTHON
+    shell:
+        "{params.python} workflows/07_dead_reckoning.py --config {ACTIVE_SEGMENTATION_CONFIG} --run-name {wildcards.run_name} && mkdir -p $(dirname {output}) && touch {output}"
+
+
+# Step 07b (optional): per-dive dead-reckoned tracks from a propeller, anchored to the dive hole
+rule dive_dead_reckoning_all:
+    input:
+        [f".snakemake_dead_reckoning/{r}/07b_dive_dead_reckoning.done" for r in (config.get("dive_dead_reckoning_runs") or {})]
+
+
+rule dive_dead_reckoning:
+    output:
+        ".snakemake_dead_reckoning/{run_name}/07b_dive_dead_reckoning.done"
+    params:
+        python=PYTHON
+    shell:
+        "{params.python} workflows/07b_dive_dead_reckoning.py --config {ACTIVE_SEGMENTATION_CONFIG} --run-name {wildcards.run_name} && mkdir -p $(dirname {output}) && touch {output}"
