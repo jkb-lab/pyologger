@@ -57,6 +57,8 @@ pyologger.egg-info/*
 *.spec
 
 .snakemake_maps
+.snakemake_video
+.snakemake_dead_reckoning
 .snakemake_segmentation
 
 # Installer logs

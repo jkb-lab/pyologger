@@ -523,3 +523,9 @@ as residual upright tilt. Parallel references are rejected. The matching
 video body axes are `{forward: "-x", left: "-y", up: "+z"}`. The optional
 argument defaults to None, preserving single-reference rotation behavior.
 
+V2 supports optional `tag.context_seconds` (default 0) to extend tag data
+around a clip and export `_tag_context.csv`. Its viewer permits scrubbing
+outside the clip, hiding the video-pose model there. `tag.fit_roll_offset`
+(default true) can be false to show calibrated roll without an additional
+video-fitted rotation. `body_axes_reference: two_known_postures` labels a
+body-axis mapping established using both postures.
