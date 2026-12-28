@@ -141,6 +141,11 @@ parser.add_argument("--deployment", default=DEFAULT_DEPLOYMENT)
 parser.add_argument("--port", type=int, default=DEFAULT_PORT)
 parser.add_argument("--source", choices=["auto", "immich", "local"], default="auto",
                     help="video source: auto (immich then local), or force immich/local")
+parser.add_argument("--demo", action="store_true",
+                    help="load the deployment's trimmed demo outputs "
+                         "(outputs_demo/data_trimmed.pkl or outputs_demo/*_output_trimmed.nc) "
+                         "instead of the full outputs/ -- falls back to the full outputs "
+                         "if no _demo files exist for this deployment")
 args = parser.parse_args()
 
 config, data_dir, color_mapping_path, _ = load_configuration()
@@ -189,6 +194,29 @@ def list_deployments(ds_id):
     return out
 
 
+def _resolve_demo_paths(deployment_folder, deployment_id):
+    """Find a deployment's trimmed demo outputs, if any.
+
+    Looks in outputs_demo/ for a netcdf (preferred, matching the standard
+    outputs/ lookup's own netcdf-over-pickle priority) or pickle -- e.g.
+    outputs_demo/2020-04-10_mian-002_output_trimmed.nc or
+    outputs_demo/data_trimmed.pkl. Returns (netcdf_path, pkl_path), either or
+    both None if not found.
+    """
+    demo_dir = os.path.join(deployment_folder, "outputs_demo")
+    if not os.path.isdir(demo_dir):
+        return None, None
+    netcdf_path = None
+    pkl_path = None
+    for fname in sorted(os.listdir(demo_dir)):
+        full = os.path.join(demo_dir, fname)
+        if fname.endswith(".nc") and netcdf_path is None:
+            netcdf_path = full
+        elif fname.endswith(".pkl") and pkl_path is None:
+            pkl_path = full
+    return netcdf_path, pkl_path
+
+
 def load_deployment(ds_id, dep_id):
     """(Re)bind all deployment-scoped globals for the given dataset/deployment.
 
@@ -205,8 +233,18 @@ def load_deployment(ds_id, dep_id):
 
     (animal_id, dataset_id, deployment_id, dataset_folder, deployment_folder,
      param_manager) = resolve_deployment_context(data_dir, dataset_id=ds_id, deployment_id=dep_id)
+
+    demo_netcdf_path, demo_pkl_path = (None, None)
+    if args.demo:
+        demo_netcdf_path, demo_pkl_path = _resolve_demo_paths(deployment_folder, deployment_id)
+        if not (demo_netcdf_path or demo_pkl_path):
+            print(f"[mini-dash] --demo requested but no outputs_demo/ files found for "
+                  f"{deployment_id}; falling back to the full outputs/.")
+
     source = resolve_deployment_source(data_dir, dataset_id, deployment_id,
-                                       deployment_folder=deployment_folder)
+                                       deployment_folder=deployment_folder,
+                                       netcdf_path=demo_netcdf_path,
+                                       pkl_path=demo_pkl_path)
     allowlist = resolve_plot_signal_allowlist(param_manager, source)
     shell = source.build_metadata_shell(allowed_signals=allowlist)
 
@@ -246,15 +284,17 @@ def load_deployment(ds_id, dep_id):
         _g_start = _g_start.tz_localize(TZ)
     if _g_end.tzinfo is None:
         _g_end = _g_end.tz_localize(TZ)
-    FULL_MIN, FULL_MAX = int(_g_start.timestamp()), int(_g_end.timestamp())
-    WIN_LO = FULL_MIN
-    WIN_HI = min(FULL_MAX, FULL_MIN + WINDOW_MINUTES * 60)
-    PLAYHEAD0 = float(WIN_LO + (WIN_HI - WIN_LO) / 2)
 
     _win_cache.clear()
     _immich_service = None
     LOCAL_VIDEO_DIR = None
     CLIPS = _build_clip_index(args.source)
+
+    FULL_MIN, FULL_MAX = int(_g_start.timestamp()), int(_g_end.timestamp())
+    WIN_LO = FULL_MIN
+    WIN_HI = min(FULL_MAX, FULL_MIN + WINDOW_MINUTES * 60)
+    PLAYHEAD0 = float(WIN_LO + (WIN_HI - WIN_LO) / 2)
+
     CTX_X, CTX_Y, CTX_SIG = _load_depth_context()
 
     print(f"[mini-dash] {dataset_id} / {deployment_id}  tz={TZ}  "
@@ -1355,10 +1395,53 @@ load_deployment(args.dataset, args.deployment)
 
 DATASETS = list_datasets()
 
+
+def _resolve_proxy_pathname_prefix(port: int) -> str | None:
+    """Path prefix Dash must prepend to every asset/callback URL when running
+    behind a reverse proxy that doesn't strip its own path (NDP's JupyterHub).
+
+    NDP's VS Code port-forwarding serves this app at
+    .../vscode/proxy/<port>/ -- VSCODE_PROXY_URI is the exact template
+    JupyterHub sets for that (with a `{{port}}` placeholder to fill in).
+    Falls back to JUPYTERHUB_SERVICE_PREFIX (plain JupyterHub proxy, no VS
+    Code layer) if that's the only one set, and to None (no prefix -- the
+    normal case when running locally) if neither is present.
+    """
+    vscode_proxy_uri = os.environ.get("VSCODE_PROXY_URI")
+    if vscode_proxy_uri:
+        full_url = vscode_proxy_uri.replace("{{port}}", str(port))
+        return "/" + full_url.split("://", 1)[-1].split("/", 1)[-1]
+
+    jupyterhub_prefix = os.environ.get("JUPYTERHUB_SERVICE_PREFIX")
+    if jupyterhub_prefix:
+        return jupyterhub_prefix
+
+    return None
+
+
+_PROXY_PREFIX = _resolve_proxy_pathname_prefix(args.port)
+if _PROXY_PREFIX:
+    print(f"[mini-dash] behind a proxy; using pathname prefix {_PROXY_PREFIX}")
+
+
+def _proxied_path(path: str) -> str:
+    """Prefix a same-origin URL (video routes, anything else served straight
+    off app.server rather than through Dash's own routing) with the proxy
+    path, so it resolves correctly behind NDP's VS Code port forwarder.
+    requests_pathname_prefix only affects Dash's own asset/callback URLs --
+    routes added directly to the underlying Flask app need this by hand.
+    """
+    prefix = (_PROXY_PREFIX or "/").rstrip("/")
+    return f"{prefix}{path}"
+
 # Pin the assets folder to this file's own directory. Dash otherwise resolves it
 # relative to the invoking script's location, so launching from pyologger/ picked
 # up dash/assets/ (integrated_dash's) and mini-dash's css/js/wav 404'd.
-app = Dash(__name__, assets_folder=str(pathlib.Path(__file__).resolve().parent / "assets"))
+app = Dash(
+    __name__,
+    assets_folder=str(pathlib.Path(__file__).resolve().parent / "assets"),
+    requests_pathname_prefix=_PROXY_PREFIX,
+)
 app.title = "mini-dash"
 
 # Slider tooltips format epochs in the deployment's timezone, not the browser's.
@@ -1559,7 +1642,7 @@ app.layout = html.Div(
 _ASSET_RE = re.compile(r"^[0-9a-fA-F-]{16,64}$")
 
 
-@app.server.route("/mini-video/<asset_id>")
+@app.server.route(_proxied_path("/mini-video/<asset_id>"))
 def _serve_video(asset_id):
     from flask import Response, abort, request, stream_with_context
     if not _ASSET_RE.match(asset_id or ""):
@@ -1594,7 +1677,7 @@ def _serve_video(asset_id):
     return Response(stream_with_context(gen()), status=up.status_code, headers=headers)
 
 
-@app.server.route("/mini-local/<path:filename>")
+@app.server.route(_proxied_path("/mini-local/<path:filename>"))
 def _serve_local(filename):
     """Serve a local mp4 from LOCAL_VIDEO_DIR with Range support (for A/B vs Immich)."""
     from flask import abort, send_file
@@ -2266,7 +2349,7 @@ def video_sync(ph, current):
     state = {"name": clip["name"], "start_epoch": clip["start_epoch"]}
     if isinstance(current, dict) and current.get("name") == clip["name"]:
         return no_update, status, state
-    return clip["url"], status, state
+    return _proxied_path(clip["url"]), status, state
 
 
 # seek video (when paused) to the playhead, without fighting playback
@@ -2313,4 +2396,8 @@ app.clientside_callback(
 if __name__ == "__main__":
     # threaded=True: the /mini-video proxy streams long-lived responses; a single
     # worker would block the page's own requests behind an open video stream.
-    app.run(debug=False, port=args.port, use_reloader=False, threaded=True)
+    # host="0.0.0.0" when a proxy prefix was detected: NDP's VS Code port
+    # forwarder connects from outside the container's loopback interface, so
+    # binding to 127.0.0.1 (Dash's default) would leave it unreachable.
+    host = "0.0.0.0" if _PROXY_PREFIX else "127.0.0.1"
+    app.run(debug=False, host=host, port=args.port, use_reloader=False, threaded=True)
