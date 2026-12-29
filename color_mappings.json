@@ -39,8 +39,8 @@
     "heart_rate_fixed": "#D09191",
     "pressure.pressure": "#94B6C3",
     "pressure:pressure": "#94B6C3",
-    "heart_rate_fixed.heart_rate_fixed": "#D09191",
-    "heart_rate_fixed:heart_rate_fixed": "#D09191",
+    "heart_rate_fixed.heart_rate_fixed": "rgba(208, 145, 145, 0.35)",
+    "heart_rate_fixed:heart_rate_fixed": "rgba(208, 145, 145, 0.35)",
     "heart_rate_vlf_power": "#80db78",
     "eeg_f4_delta_power": "#c37ef3",
     "eeg_f3_delta_power": "#adbdd6",
@@ -54,7 +54,7 @@
     "dynY": "#cdcadc",
     "dynZ": "#e6e891",
     "broad_bandpass": "#7795b6",
-    "narrow_bandpass": "#64fbdd",
+    "narrow_bandpass": "#6ea9a3",
     "heart_rate_nan": "rgba(160, 160, 160, 0.6)",
     "light_extra1": "#e4d596",
     "temp_ext": "#B8DDF9",
@@ -264,9 +264,7 @@
             "depth"
         ],
         "heartbeat_auto_detect_accepted": [
-            "ecg",
-            "heart_rate_fixed",
-            "hr_normalized"
+            "ecg"
         ],
         "heartbeat_auto_detect_gap": [
             "heart_rate",
@@ -275,15 +273,13 @@
             "corrected_gyr"
         ],
         "heartbeat_auto_detect_suggested": [
-            "heart_rate_fixed",
             "ecg"
         ],
         "heartbeat_manual_ok": [
-            "heart_rate_fixed",
             "ecg"
         ],
         "logger_status": [
-            "depth"
+            "ecg"
         ],
         "strokebeat_auto_detect_accepted": [
             "sr_smoothed",
@@ -437,7 +433,6 @@
             "depth"
         ],
         "heartbeat_manual_reject": [
-            "heart_rate_fixed",
             "ecg"
         ],
         "behavior_active_swimming_surface": [
@@ -509,11 +504,13 @@
             "ecg"
         ],
         "heartbeat_auto_detect_rejected_conflict": [
-            "ecg",
-            "heart_rate_fixed"
+            "ecg"
         ],
         "heartbeat_auto_detect_rejected": [
-            "heart_rate_fixed"
+            "heart_rate",
+            "ecg",
+            "gyroscope",
+            "accelerometer"
         ],
         "sleep-state_sleep_certain-rem": [
             "eeg"
@@ -556,6 +553,24 @@
         ],
         "simple_sleep_state.unscorable": [
             "depth"
+        ],
+        "QC_raw_corrupt_aux": [
+            "accelerometer"
+        ],
+        "QC_raw_corrupt_depth": [
+            "accelerometer"
+        ],
+        "QC_raw_corrupt_ephy": [
+            "accelerometer"
+        ],
+        "QC_raw_corrupt_imu": [
+            "accelerometer"
+        ],
+        "heartbeat_manual_reviewed": [
+            "heart_rate",
+            "ecg",
+            "gyroscope",
+            "accelerometer"
         ]
     },
     "corrected_depth": "#385C73",
@@ -758,8 +773,8 @@
     "manually_derived_hr": "#1565C0",
     "heart_rate_fixed.manually_derived_hr": "#1565C0",
     "heart_rate_fixed:manually_derived_hr": "#1565C0",
-    "heart_rate_fixed.heart_rate_nan": "rgba(160, 160, 160, 0.6)",
-    "heart_rate_fixed:heart_rate_nan": "rgba(160, 160, 160, 0.6)",
+    "heart_rate_fixed.heart_rate_nan": "#B85C5C",
+    "heart_rate_fixed:heart_rate_nan": "#B85C5C",
     "QC_usable_ecg": "#4CAF50",
     "QC_unusable_ecg": "#E64747",
     "heartbeat_auto_detect_accepted": "#69f78c",

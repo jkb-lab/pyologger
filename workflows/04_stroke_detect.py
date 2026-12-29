@@ -20,10 +20,12 @@ from pyologger.utils.data_manager import *
 from pyologger.process_data.peak_detect import *
 from pyologger.process_data.odba import *
 from pyologger.utils.workflow_netcdf import (
+    final_netcdf_path,
     latest_processing_netcdf_path,
     netcdf_attr,
     netcdf_has_signal,
     save_step_netcdf_if_changed,
+    step_netcdf_path,
 )
 
 def _resolve_channel_alias(requested_channel, available_channels):
@@ -173,6 +175,9 @@ def _resolve_time_settings(param_manager, data_pkl):
 parser = argparse.ArgumentParser(description="Zero Offset Correction - Calibrate Pressure Sensor")
 parser.add_argument("--dataset", type=str, help="Dataset folder name")
 parser.add_argument("--deployment", type=str, help="Deployment ID")
+parser.add_argument("--force", action="store_true",
+                    help="Recompute stroke_rate even if it exists (e.g. after retuning stroke_peak_detection_settings); "
+                         "also re-exports an existing step-05 NetCDF so it does not keep the old stroke_rate")
 args = parser.parse_args()
 
 # Load environment variables
@@ -194,7 +199,7 @@ stroke_rate_exists = netcdf_has_signal(latest_netcdf_path, "stroke_rate")
 critical_signal_candidates = ['dynamic_accel', 'corrected_acc', 'calibrated_acc', 'accelerometer']
 critical_signal_available = any(netcdf_has_signal(latest_netcdf_path, sig) for sig in critical_signal_candidates)
 
-if stroke_rate_exists and "hz" not in stroke_rate_unit:
+if stroke_rate_exists and "hz" not in stroke_rate_unit and not args.force:
     print("Skipping Step 04 based on NetCDF metadata: stroke_rate already exists in final units.")
     param_manager.add_to_config("current_processing_step", "Processing Step 04 skipped: stroke_rate already available.")
     raise SystemExit(0)
@@ -276,7 +281,7 @@ if converted:
     print("Pickle file updated.")
 
 # Only proceed with critical signal check if stroke_rate does not already exist
-if 'stroke_rate' in data_pkl.signal_data and data_pkl.signal_data['stroke_rate'] is not None:
+if not args.force and 'stroke_rate' in data_pkl.signal_data and data_pkl.signal_data['stroke_rate'] is not None:
     skip_step = True
     print("✅ stroke_rate already exists. Skipping processing.")
 else:
@@ -475,21 +480,9 @@ if not skip_step:
             f"subset_n={len(signal_subset)}, subset_non_na={subset_non_na}, subset_finite={subset_finite}"
         )
 
-    # Repair NaN gaps before filtering/peak detection; scipy filters cannot operate on NaN streams.
+    # NaN gaps (e.g. blanked raw pages) go straight to peak_detect, which bridges them for filtering
+    # only and blanks peaks, traces and stroke rate inside each gap.
     signal_subset = signal_subset.astype(float)
-    nan_before = int(signal_subset.isna().sum())
-    if nan_before > 0:
-        signal_subset = signal_subset.interpolate(limit_direction="both")
-        signal_subset = signal_subset.ffill().bfill()
-        nan_after = int(signal_subset.isna().sum())
-        print(
-            f"[stroke_detect] repaired NaNs in detection input: before={nan_before}, after={nan_after}"
-        )
-        if nan_after > 0:
-            raise ValueError(
-                f"Unable to repair NaNs for detection input channel '{channel}' in '{parent_signal}'. "
-                f"Remaining NaNs={nan_after}"
-            )
 
     # Retrieve parameters for peak detection
     params = param_manager.get_from_config(
@@ -667,13 +660,11 @@ if not skip_step:
     clear_intermediate_signals(data_pkl, remove_keys=keys_to_remove)
 
     initial_event_count = len(data_pkl.event_data)
-    # Remove events with keys ending in '_rejected'
-    data_pkl.event_data = data_pkl.event_data[~data_pkl.event_data['key'].str.endswith('_rejected', na=False)]
-    # Get the final count of events
-    final_event_count = len(data_pkl.event_data)
-    # Print the number of removed events
-    removed_event_count = initial_event_count - final_event_count
-    print(f"Removed {removed_event_count} events with keys ending in '_rejected'.")
+    # Remove this step's rejected stroke candidates only. Other steps' rejected events (e.g. step 05's
+    # heartbeat_auto_detect_rejected, used by the HR review app) must survive a forced step-04 re-run.
+    data_pkl.event_data = data_pkl.event_data[data_pkl.event_data['key'] != 'strokebeat_auto_detect_rejected']
+    removed_event_count = initial_event_count - len(data_pkl.event_data)
+    print(f"Removed {removed_event_count} strokebeat_auto_detect_rejected events.")
 
     # Prefer corrected_acc for ODBA; fall back to calibrated_acc if needed.
     odba_source_signal = 'corrected_acc' if 'corrected_acc' in data_pkl.signal_data else 'calibrated_acc'
@@ -757,10 +748,20 @@ print(current_processing_step)
 # Add or update the current_processing_step for the specified deployment
 param_manager.add_to_config("current_processing_step", current_processing_step)
 
-# Optional: save new pickle file
+# Optional: save new pickle file (temp file + atomic swap, so an interrupted write cannot corrupt data.pkl)
 if data_changed:
-    with open(pkl_path, 'wb') as file:
-            pickle.dump(data_pkl, file)
+    tmp_pkl_path = pkl_path + ".step04.tmp"
+    with open(tmp_pkl_path, 'wb') as file:
+        pickle.dump(data_pkl, file)
+    os.replace(tmp_pkl_path, pkl_path)
     print("Pickle file updated.")
 
 save_step_netcdf_if_changed(data_pkl, deployment_folder, deployment_id, 4, changed=data_changed)
+if args.force and data_changed:
+    # data.pkl is cumulative, so a later step's NetCDF can be re-exported from it; otherwise it keeps the old stroke_rate.
+    step05_nc = step_netcdf_path(deployment_folder, deployment_id, 5)
+    if os.path.exists(step05_nc):
+        save_step_netcdf_if_changed(data_pkl, deployment_folder, deployment_id, 5, changed=True)
+        print(f"Re-exported {step05_nc} with the new stroke_rate.")
+    if os.path.exists(final_netcdf_path(deployment_folder, deployment_id)):
+        print("NOTE: the step-06 export (_output.nc) predates this stroke_rate; re-run step 06 to refresh it.")
