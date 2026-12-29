@@ -6,9 +6,21 @@ import pickle
 import tempfile
 import argparse
 import sys
+import httpx
 import pandas as pd
+import requests
 import xarray as xr
 from datetime import datetime, timedelta
+from notion_client.errors import RequestTimeoutError
+
+# Errors that mean Notion could not be reached (offline, DNS, timeout), as opposed to a bug
+# or a schema change: only these fall back to the cached metadata snapshot.
+NOTION_UNREACHABLE = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    httpx.TransportError,
+    RequestTimeoutError,
+)
 
 # Ensure direct workflow execution resolves the repo-local pyologger package.
 WORKFLOW_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -108,40 +120,54 @@ def pickle_needs_refresh(path: str, max_age_days: int = 14) -> bool:
 needs_refresh = overwrite or pickle_needs_refresh(metadata_pickle_path, max_age_days=14)
 
 if needs_refresh:
-    # 1) Build a fresh Metadata instance (hits Notion and populates self.metadata etc.)
-    metadata = Metadata()
-
-    # 2) Recompute relations map (uses databases.retrieve schemas and relation fields)
-    metadata.map_database_relations()
-    relations_map = metadata.relations_map
-
-    # 3) Save relations map atomically (so it’s never half-written)
     try:
-        atomic_write_text(relations_map_path, json.dumps(relations_map, indent=4))
-        print(f"Relations map saved at: {relations_map_path}")
-    except Exception as e:
-        print(f"[WARN] Failed to write relations_map.json: {e}")
+        # 1) Build a fresh Metadata instance (hits Notion and populates self.metadata etc.)
+        metadata = Metadata()
 
-    # 4) Strip live client / transient runtime caches before pickling
-    metadata.notion = None
-    if hasattr(metadata, "data_source_cache"):
-        metadata.data_source_cache = {}
+        # 2) Recompute relations map (uses databases.retrieve schemas and relation fields)
+        metadata.map_database_relations()
+        relations_map = metadata.relations_map
 
-    # Optional: embed a tiny snapshot header for sanity
-    snapshot_meta = {
-        "notion_version": getattr(metadata, "notion_version", None),
-        "created_at": datetime.now().isoformat(),
-        "class": "Metadata",
-    }
-    payload = {"snapshot_meta": snapshot_meta, "metadata_obj": metadata}
+        # 3) Save relations map atomically (so it’s never half-written)
+        try:
+            atomic_write_text(relations_map_path, json.dumps(relations_map, indent=4))
+            print(f"Relations map saved at: {relations_map_path}")
+        except Exception as e:
+            print(f"[WARN] Failed to write relations_map.json: {e}")
 
-    # 5) Snapshot full metadata object to disk atomically
-    try:
+        # 4) Strip live client / transient runtime caches before pickling
+        metadata.notion = None
+        if hasattr(metadata, "data_source_cache"):
+            metadata.data_source_cache = {}
+
+        # Optional: embed a tiny snapshot header for sanity
+        snapshot_meta = {
+            "notion_version": getattr(metadata, "notion_version", None),
+            "created_at": datetime.now().isoformat(),
+            "class": "Metadata",
+        }
+        payload = {"snapshot_meta": snapshot_meta, "metadata_obj": metadata}
+
+        # 5) Snapshot full metadata object to disk atomically
         atomic_write_bytes(metadata_pickle_path, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL))
         print(f"[REFRESH] Metadata snapshot saved at: {metadata_pickle_path}")
-    except Exception as e:
-        print(f"[ERROR] Failed to write metadata snapshot: {e}")
-        raise
+    except NOTION_UNREACHABLE as e:
+        # No internet (e.g. in the field) or Notion is unreachable: a stale cache is
+        # still usable offline, so fall back to it rather than crashing the whole
+        # pipeline. Only raise if there's no cache at all to fall back to.
+        if not os.path.exists(metadata_pickle_path):
+            print(f"[ERROR] Could not refresh metadata from Notion and no cached snapshot exists: {e}")
+            raise
+        print(f"[WARN] Could not refresh metadata from Notion ({type(e).__name__}: {e}). Falling back to cached snapshot.")
+        print(f"[CACHE] Using existing metadata snapshot at: {metadata_pickle_path}")
+        with open(metadata_pickle_path, "rb") as file:
+            payload = pickle.load(file)
+        if isinstance(payload, dict) and "metadata_obj" in payload:
+            metadata = payload["metadata_obj"]
+            snapshot_meta = payload.get("snapshot_meta", {})
+        else:
+            metadata = payload
+            snapshot_meta = {}
 else:
     # Load cached snapshot instead of hitting Notion
     print(f"[CACHE] Using existing metadata snapshot at: {metadata_pickle_path}")
